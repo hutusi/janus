@@ -197,12 +197,13 @@ func readCapped(path string, max int64) (data []byte, tooBig bool, err error) {
 
 func (f *File) GetRun(id string) (*model.Run, error) {
 	if err := checkRunID(id); err != nil {
-		return nil, err
+		// An ID Janus could never have issued names no run.
+		return nil, fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	data, tooBig, err := readCapped(filepath.Join(f.runDir(id), "run.json"), maxRunFileBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("run %q not found", id)
+			return nil, fmt.Errorf("%w: %q", ErrNotFound, id)
 		}
 		return nil, err
 	}

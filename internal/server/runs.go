@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hutusi/janus/internal/model"
+	"github.com/hutusi/janus/internal/store"
 )
 
 const maxListLimit = 500
@@ -40,10 +41,30 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, runs)
 }
 
+// loadRun fetches a run for a handler. When it cannot, it returns the status and
+// message to answer with: 404 only when there is no such run, and 500 when the
+// record exists but could not be read. Answering 404 for a disk or permission
+// error told clients a run was gone when it was the store that needed attention.
+//
+// The 500's message is fixed. The underlying error can name paths on the host and
+// the dashboard is unauthenticated, so the detail goes to the log only.
+func (s *Server) loadRun(id string) (run *model.Run, status int, msg string) {
+	run, err := s.store.GetRun(id)
+	switch {
+	case err == nil:
+		return run, http.StatusOK, ""
+	case errors.Is(err, store.ErrNotFound):
+		return nil, http.StatusNotFound, err.Error()
+	default:
+		s.logger.Error("run record could not be read", "run_id", id, "err", err)
+		return nil, http.StatusInternalServerError, "the run's record could not be read; see the server log"
+	}
+}
+
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
-	run, err := s.store.GetRun(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+	run, status, msg := s.loadRun(r.PathValue("id"))
+	if run == nil {
+		writeError(w, status, msg)
 		return
 	}
 	writeJSON(w, http.StatusOK, run)
@@ -55,9 +76,9 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 // process exits concurrently still finishes on its own terms.
 func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	run, err := s.store.GetRun(id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+	run, status, msg := s.loadRun(id)
+	if run == nil {
+		writeError(w, status, msg)
 		return
 	}
 	if run.Status.Terminal() {
@@ -77,9 +98,9 @@ func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 // ?follow=1, streams) one step's output; otherwise it returns a snapshot of the
 // whole run's logs with a header per step.
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
-	run, err := s.store.GetRun(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+	run, status, msg := s.loadRun(r.PathValue("id"))
+	if run == nil {
+		writeError(w, status, msg)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

@@ -183,9 +183,9 @@ type runPageData struct {
 }
 
 func (s *Server) handleRunPage(w http.ResponseWriter, r *http.Request) {
-	run, err := s.store.GetRun(r.PathValue("id"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+	run, status, msg := s.loadRun(r.PathValue("id"))
+	if run == nil {
+		http.Error(w, msg, status)
 		return
 	}
 	var logs bytes.Buffer

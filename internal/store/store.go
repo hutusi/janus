@@ -4,10 +4,16 @@
 package store
 
 import (
+	"errors"
 	"io"
 
 	"github.com/hutusi/janus/internal/model"
 )
+
+// ErrNotFound is returned (wrapped) by GetRun when no run has the given ID. Any
+// other GetRun error means the run may well exist but its record could not be
+// read, which callers must not report as absence.
+var ErrNotFound = errors.New("run not found")
 
 // page applies an offset then a limit to an already-ordered run slice. offset
 // past the end yields empty; limit <= 0 means no cap. Shared by both stores.
@@ -34,7 +40,9 @@ type Store interface {
 	SaveRun(run *model.Run) error
 	// UpdateRun persists the current state of an existing run.
 	UpdateRun(run *model.Run) error
-	// GetRun returns the run with the given ID, or an error if absent.
+	// GetRun returns the run with the given ID. The error is ErrNotFound only
+	// when there is no such run; a record that exists but cannot be read (corrupt,
+	// oversized, a disk or permission error) is reported as itself.
 	GetRun(id string) (*model.Run, error)
 	// ListRuns returns compact run summaries newest-first, skipping the first
 	// offset of them (offset <= 0 = from the start) and capping the result at

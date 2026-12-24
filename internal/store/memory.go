@@ -76,7 +76,7 @@ func (m *Memory) GetRun(id string) (*model.Run, error) {
 	defer m.mu.Unlock()
 	run, ok := m.runs[id]
 	if !ok {
-		return nil, fmt.Errorf("run %q not found", id)
+		return nil, fmt.Errorf("%w: %q", ErrNotFound, id)
 	}
 	return run, nil
 }

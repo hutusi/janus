@@ -1547,6 +1547,50 @@ func TestCancelRunNotFound(t *testing.T) {
 	}
 }
 
+// "No such run" and "the run is there but its record cannot be read" need
+// different answers: a 404 for the second told a client the run was gone when the
+// store was what needed attention.
+func TestUnreadableRunIsNotReportedMissing(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.NewFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRun(&model.Run{ID: "broken", Status: model.StatusRunning, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "runs", "broken", "run.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(st, nil, "test", WithAPIToken(testAPIToken), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/runs/%s"},
+		{"GET", "/api/runs/%s"},
+		{"GET", "/api/runs/%s/logs"},
+		{"POST", "/api/runs/%s/cancel"},
+	} {
+		for id, want := range map[string]int{"broken": http.StatusInternalServerError, "absent": http.StatusNotFound} {
+			req, _ := http.NewRequest(tc.method, ts.URL+fmt.Sprintf(tc.path, id), nil)
+			req.Header.Set("Authorization", "Bearer "+testAPIToken)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Errorf("%s %s = %d, want %d", tc.method, req.URL.Path, resp.StatusCode, want)
+			}
+			if strings.Contains(string(body), "invalid character") || strings.Contains(string(body), dir) {
+				t.Errorf("%s %s leaks the underlying error: %s", tc.method, req.URL.Path, body)
+			}
+		}
+	}
+}
+
 func TestCancelFinishedRunConflict(t *testing.T) {
 	st := store.NewMemory()
 	if err := st.SaveRun(&model.Run{ID: "done-1", Status: model.StatusSuccess, CreatedAt: time.Now()}); err != nil {
