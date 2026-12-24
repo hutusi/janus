@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A finished run can no longer get stuck as "pending" in the run list** — when a run's `summary.json` was missing, listing runs rebuilt it from `run.json`. If that happened while the run was changing state, the rebuilt file could replace a newer one, and the list kept the old status for good (the run's own page was right). Only finished runs' summaries are rebuilt now.
+- **The run list can no longer get stuck on an old state of a run** — when a run's `summary.json` was missing, listing runs rebuilt it from `run.json`. If that happened while the run was changing state, the rebuilt file could replace a newer one, and the list kept the old state for good: a finished run shown as "pending", or a cancelled one without its reason (the run's own page was right). Rebuilding a summary and writing one now exclude each other.
 
 - **A damaged run record can't stop Janus from starting** — a `run.json` with a `null` job or step crashed the daemon when it was read, which could be at startup. Such entries are now skipped and the rest of the run is shown.
 

@@ -39,9 +39,15 @@ func checkRunID(id string) error {
 type File struct {
 	root string
 
+	// repairMu keeps a reader that rebuilds a missing summary.json apart from the
+	// writers. Writers share it, since each run has only one; a repair takes it
+	// exclusively, so it can't put a summary made from an old record over the one a
+	// writer has just written.
+	repairMu sync.RWMutex
+
 	// summaries holds finished runs' parsed summary.json files by run ID, so a
-	// listing re-reads only what changed. Entries are validated against the file on every use
-	// (see cachedSummary), never invalidated by the writers.
+	// listing re-reads only what changed. Entries are validated against the file on
+	// every use (see cachedSummary), never invalidated by the writers.
 	summariesMu sync.Mutex
 	summaries   map[string]cachedSummary
 }
@@ -99,6 +105,8 @@ func (f *File) writeRun(run *model.Run) error {
 	if int64(len(data)) > maxRunFileBytes {
 		return fmt.Errorf("run %q metadata is too large to persist (limit %d bytes)", run.ID, maxRunFileBytes)
 	}
+	f.repairMu.RLock()
+	defer f.repairMu.RUnlock()
 	// run.json is the source of truth — write it first, then the summary
 	// sidecar. That ordering keeps a stale sidecar's lifecycle status <= the
 	// record's (pending->running->terminal is monotonic, terminal is final), so
@@ -284,8 +292,8 @@ const maxSummaryFileBytes = 64 << 10
 // readSummary returns a run's compact summary. It reads the tiny summary.json
 // sidecar so listing never parses the full run.json. If the sidecar is missing
 // or unreadable (a legacy run, or a failed sidecar write), it falls back to
-// deriving the summary from run.json and, for a finished run, rewrites the sidecar
-// (self-healing, backward-compatible).
+// deriving the summary from run.json and rewrites the sidecar (self-healing,
+// backward-compatible).
 //
 // An unchanged sidecar is served from memory: finished runs never change, and
 // they are nearly all of a listing. The caller owns the returned summary.
@@ -320,20 +328,18 @@ func (f *File) readSummary(id string) (*model.RunSummary, error) {
 			return &s, nil
 		}
 	}
-	// Fallback: derive from the source of truth and heal the sidecar.
+	// Fallback: derive from the source of truth and heal the sidecar, with writers
+	// held off from before the read until after the write. A finished run needs this
+	// too: a cancelled one is written again to add the reason.
+	f.repairMu.Lock()
+	defer f.repairMu.Unlock()
 	run, err := f.GetRun(id)
 	if err != nil {
 		return nil, err
 	}
 	s := run.Summary()
 	s.ID = id
-	// Only a finished run's: its record no longer changes, so this can't be older
-	// than what is there. For a run still going, its writer may have put a newer
-	// summary in place since GetRun above, and overwriting that with this one would
-	// list the run as unfinished for good. The writer's next update repairs it.
-	if s.Status.Terminal() {
-		_ = writeSummary(f.runDir(id), s)
-	}
+	_ = writeSummary(f.runDir(id), s)
 	return s, nil
 }
 

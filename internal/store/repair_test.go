@@ -1,8 +1,7 @@
 package store
 
 import (
-	"errors"
-	"io/fs"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,46 +10,52 @@ import (
 	"github.com/hutusi/janus/internal/model"
 )
 
-// Listing a run whose summary.json is missing derives one from run.json. While
-// the run is still going its writer may be putting a newer summary in place at
-// that moment, and writing the derived one over it left a finished run listed as
-// pending for good. So only a finished run, whose record no longer changes, may
-// have its summary repaired by a reader.
-func TestFileListRepairsOnlyFinishedSummaries(t *testing.T) {
-	for _, tc := range []struct {
-		status model.Status
-		repair bool
-	}{
-		{model.StatusPending, false},
-		{model.StatusRunning, false},
-		{model.StatusSuccess, true},
-		{model.StatusCancelled, true},
-	} {
-		t.Run(string(tc.status), func(t *testing.T) {
-			st, err := NewFile(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			run := sampleRun("r1", time.Now())
-			run.Status = tc.status
-			if err := st.SaveRun(run); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(st.runDir("r1"), "summary.json")
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-			if got := listed(t, st)["r1"]; got == nil || got.Status != tc.status {
-				t.Fatalf("listed %+v, want it derived from run.json as %s", got, tc.status)
-			}
-			_, err = os.Stat(path)
-			if repaired := err == nil; repaired != tc.repair {
-				t.Errorf("summary written by the listing = %v, want %v", repaired, tc.repair)
-			}
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				t.Fatal(err)
-			}
-		})
+// Listing a run whose summary.json is missing rebuilds it from run.json. If the
+// run's writer is at work meanwhile, the rebuilt summary must not replace the
+// newer one: that listed a finished run as pending for good, or a cancelled run
+// without its reason.
+func TestFileListRepairWaitsForWriter(t *testing.T) {
+	st, err := NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := sampleRun("r1", time.Now())
+	run.Status, run.Reason = model.StatusCancelled, ""
+	if err := st.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	dir := st.runDir("r1")
+	if err := os.Remove(filepath.Join(dir, "summary.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stand in for a writer that is part-way through adding the reason, and give
+	// the listing time to get as far as it can.
+	st.repairMu.RLock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.ListRuns(0, 0)
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	run.Reason = "cancelled via API"
+	data, err := json.Marshal(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(dir, "run.json", data, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSummary(dir, run.Summary()); err != nil {
+		t.Fatal(err)
+	}
+	st.repairMu.RUnlock()
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := listed(t, st)["r1"]; got == nil || got.Reason != run.Reason {
+		t.Errorf("listed %+v, want the reason the writer added", got)
 	}
 }
 
