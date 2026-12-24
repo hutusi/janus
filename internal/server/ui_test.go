@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,5 +116,75 @@ func TestTruncateKeepsCharactersWhole(t *testing.T) {
 	}
 	if got := truncate(12, "修复登录"); got != "修复登录" {
 		t.Errorf("truncate = %q, want it untouched", got)
+	}
+}
+
+func TestPagerNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		current, total int
+		want           []int
+	}{
+		{1, 0, nil},
+		{1, 1, nil},
+		{1, 3, []int{1, 2, 3}},
+		{1, 20, []int{1, 2, 3, 0, 20}},
+		{4, 20, []int{1, 2, 3, 4, 5, 6, 0, 20}},
+		{5, 20, []int{1, 2, 3, 4, 5, 6, 7, 0, 20}}, // 2 is a gap of one: show it
+		{10, 20, []int{1, 0, 8, 9, 10, 11, 12, 0, 20}},
+		{20, 20, []int{1, 0, 18, 19, 20}},
+		{99, 20, []int{1, 0, 18, 19, 20}}, // past the end
+	} {
+		if got := pagerNumbers(tc.current, tc.total); !slices.Equal(got, tc.want) {
+			t.Errorf("pagerNumbers(%d, %d) = %v, want %v", tc.current, tc.total, got, tc.want)
+		}
+	}
+}
+
+func TestStripANSI(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain [32m text": "plain [32m text",
+		"\x1b[32m✓\x1b[0m ok \x1b[1;38;5;196mred\x1b[m":  "✓ ok red",
+		"50%\x1b[2K\x1b[1G100%":                          "50%100%",
+		"\x1b]0;window title\x07text":                    "text",
+		"\x1b]8;;https://x.test\x1b\\link\x1b]8;;\x1b\\": "link",
+		"\x1b(Bplain\x1b7":                               "plain",
+		"\x1b]never closed\nnext line":                   "never closed\nnext line",
+	} {
+		if got := stripANSI(in); got != want {
+			t.Errorf("stripANSI(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestTimesAreUnambiguous(t *testing.T) {
+	st := store.NewMemory()
+	ts := newTestServerStore(t, st)
+	created := time.Date(2026, 12, 24, 23, 16, 31, 0, time.FixedZone("CST", 8*3600))
+	if err := st.SaveRun(&model.Run{ID: "r", Status: model.StatusSuccess, CreatedAt: created}); err != nil {
+		t.Fatal(err)
+	}
+	const want = `<time datetime="2026-12-24T15:16:31Z">2026-12-24 15:16:31 UTC</time>`
+	for _, path := range []string{"/", "/runs/r"} {
+		if !strings.Contains(getText(t, ts.URL+path), want) {
+			t.Errorf("%s misses %s", path, want)
+		}
+	}
+}
+
+func TestCommandHead(t *testing.T) {
+	long := strings.Repeat("x", 3000)
+	for _, tc := range []struct{ command, head, script string }{
+		{"make test", "make test", ""},
+		{"make test\n", "make test", ""}, // a block scalar's newline is not more command
+		{"make test\nmake report", "make test", "make test\nmake report"},
+		{"set -e\n# build it\n\n  npm ci\nnpm run build", "npm ci", "set -e\n# build it\n\n  npm ci\nnpm run build"},
+		{"set -e && make", "set -e && make", ""},
+		{"# only a comment", "# only a comment", ""},
+		{"", "", ""},
+		{long, long[:200] + "…", long[:1000] + "…"},
+	} {
+		if head, script := commandHead(tc.command); head != tc.head || script != tc.script {
+			t.Errorf("commandHead(%.40q) = %.40q, %.40q; want %.40q, %.40q", tc.command, head, script, tc.head, tc.script)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,12 +38,11 @@ var templateFuncs = template.FuncMap{
 		}
 		return id
 	},
-	"reltime": func(t time.Time) string {
-		if t.IsZero() {
-			return "—"
-		}
-		return t.Format("2006-01-02 15:04:05")
-	},
+	// rfc3339 and utc give a <time> element its two forms: the instant, which
+	// static/app.js shows in the reader's own time zone, and the text for readers
+	// without the script. The server's zone would tell neither of them anything.
+	"rfc3339":  func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
+	"utc":      func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") },
 	"repoName": model.RepoName,
 	// headline names a run by what a person would call it: its commit or merge
 	// request title, else its workflow. A run that failed before its pipeline was
@@ -58,14 +58,6 @@ var templateFuncs = template.FuncMap{
 	// or workflow name, branch) so a large value stored on an old run — or one
 	// that predates the ingestion caps — can't bloat the page.
 	"trunc": truncate,
-	// firstLine is a multi-line command's heading.
-	"firstLine": func(s string) string {
-		line, _, more := strings.Cut(strings.TrimSpace(s), "\n")
-		if more {
-			line += " …"
-		}
-		return truncate(200, line)
-	},
 	// needs renders a job's needs list, bounded like trunc.
 	"needs": func(n []string) string {
 		return truncate(200, strings.Join(n, ", "))
@@ -134,7 +126,7 @@ type indexData struct {
 	Runs    []*model.RunSummary
 	Refresh bool  // auto-refresh while any listed run is not terminal
 	Page    int   // current page, 1-based
-	Pages   []int // all page numbers; nil when everything fits on one page
+	Pages   []int // page numbers to link, 0 for a gap; nil when one page is enough
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -152,15 +144,6 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// With retention (history_limit, default 1000) the page count stays small,
-	// so the pager renders every number — no ellipsis windowing.
-	var pages []int
-	if totalPages := (total + indexPageSize - 1) / indexPageSize; totalPages > 1 {
-		pages = make([]int, totalPages)
-		for i := range pages {
-			pages[i] = i + 1
-		}
-	}
 	// Only the listed page is scanned: an active run on another page wouldn't
 	// trigger the refresh, but listing is newest-first so active runs are
 	// essentially always on the first one.
@@ -172,8 +155,37 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, "list.html", indexData{
-		Version: s.version, Runs: runs, Refresh: refresh, Page: pageNo, Pages: pages,
+		Version: s.version, Runs: runs, Refresh: refresh, Page: pageNo,
+		Pages: pagerNumbers(pageNo, (total+indexPageSize-1)/indexPageSize),
 	})
+}
+
+// pagerNumbers picks the page numbers worth linking from page current: the first,
+// the last, and two either side, with 0 standing for a run of skipped pages.
+// history_limit can be raised or turned off, and a link to every one of hundreds
+// of pages is no help. It returns nil when there is only one page.
+func pagerNumbers(current, total int) []int {
+	if total <= 1 {
+		return nil
+	}
+	current = min(current, total) // a ?page= past the end still gets a way back
+	var nums []int
+	last := 0
+	for n := 1; n <= total; n++ {
+		if n != 1 && n != total && (n < current-2 || n > current+2) {
+			continue
+		}
+		switch n - last {
+		case 1:
+		case 2:
+			nums = append(nums, n-1) // a gap of one page: the number is no longer than "…"
+		default:
+			nums = append(nums, 0)
+		}
+		nums = append(nums, n)
+		last = n
+	}
+	return nums
 }
 
 // faviconFill is the brand color for the standalone favicon — the dashboard's
@@ -213,6 +225,8 @@ type jobView struct {
 type stepView struct {
 	*model.StepRun
 	Job    string
+	Head   string // the command on one line
+	Script string // the command in full, when Head leaves some of it out
 	ID     string // element id, stable across refreshes
 	HasLog bool   // the step ran, or is running
 	Open   bool   // show the log without a click
@@ -259,6 +273,7 @@ func (s *Server) jobViews(run *model.Run, perStep, total int64) []jobView {
 				HasLog:  sr.Status != model.StatusPending && sr.Status != model.StatusSkipped,
 				Open:    logPriority(sr.Status) < 2,
 			}
+			v.Head, v.Script = commandHead(sr.Command)
 			jobs[i].Steps[j] = v
 			if v.HasLog {
 				withLogs = append(withLogs, v)
@@ -280,6 +295,28 @@ func (s *Server) jobViews(run *model.Run, perStep, total int64) []jobView {
 		total -= read
 	}
 	return jobs
+}
+
+// commandHead splits a step's command into a one-line heading and, when that is
+// not all of it, the full text (bounded, as commands of old runs may not be). The
+// heading is the first line that says something: scripts tend to open with a
+// comment or "set -e", which would head half the steps of a pipeline alike.
+func commandHead(command string) (head, script string) {
+	command = strings.TrimSpace(command)
+	lines := strings.Split(command, "\n")
+	head = strings.TrimSpace(lines[0])
+	for _, l := range lines {
+		l = strings.TrimSpace(l)
+		if l != "" && !strings.HasPrefix(l, "#") && !strings.HasPrefix(l, "set -") {
+			head = l
+			break
+		}
+	}
+	head = truncate(200, head)
+	if head == command {
+		return head, ""
+	}
+	return head, truncate(1000, command)
 }
 
 // logPriority orders steps by how much a reader wants their log; below 2, enough
@@ -309,7 +346,22 @@ func (s *Server) stepTail(runID, job string, step int, maxBytes int64) (stepLog,
 	if truncated {
 		tail = dropPartialLine(tail)
 	}
-	return stepLog{Text: string(tail), Truncated: truncated}, read
+	return stepLog{Text: stripANSI(string(tail)), Truncated: truncated}, read
+}
+
+// ansiRe matches terminal escape sequences: CSI (colours, cursor movement), OSC
+// (titles, hyperlinks) and the short two- and three-character ones. An OSC must
+// end on its own line, so a stray introducer can't swallow the output after it.
+var ansiRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[ -/]+[0-~]|[0-Z\\-~])`)
+
+// stripANSI removes terminal escape sequences from a log for display. Tools that
+// insist on colour otherwise leave "[32m" all over the page. The full log, like
+// the API's, keeps exactly what the step wrote.
+func stripANSI(s string) string {
+	if !strings.Contains(s, "\x1b") {
+		return s
+	}
+	return ansiRe.ReplaceAllString(s, "")
 }
 
 // dropPartialLine removes what a cut at an arbitrary byte left of the first line,

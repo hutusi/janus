@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The dashboard is easier to read** — a new look for both pages, in light and dark. Muted text was about 2:1 against a white background and several status labels were hard to make out in dark mode; every text colour is now at least 4.5:1, the usual accessibility threshold. On a phone each run becomes a card where the table used to run off the screen. Times appear in your own time zone (UTC without JavaScript) instead of the server's, which wasn't labelled. A multi-line step is headed by its first real command, not by `set -e`. The pager links the first, last and nearby pages rather than every one.
+
 - **Pages with an active run update in place** — the run list and run page used to reload themselves every few seconds, which jumped back to the top, closed what you had opened and dropped a text selection mid-copy. A small script now fetches the page and swaps in only the new content. It keeps the scroll position, open logs and keyboard focus, follows the end of a running log unless you have scrolled up, waits while text is selected, and stops in hidden tabs. If Janus can't be reached the page says so and retries less and less often, where it used to turn into a browser error page. Without JavaScript the pages still reload as before.
 
 - **The run page shows each step's log under the step** — logs used to be one block at the bottom of the page, in job order. Each step now has its own collapsible log, open for failed and running steps and closed for the rest. The page still shows at most 64 KB per step and 1 MB in total, but spends that on failed steps first; before, enough output from passing steps pushed the failing step's log off the page. A log cut at the front now starts at a whole line.
@@ -27,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The dashboard's run list loads about six times faster with a full history** — each load opened and parsed every run's `summary.json` twice, once to list and once to count: 2,000 reads at the default `history_limit` of 1000, every five seconds for each tab open on an active run. Pruning scanned them all again after every run. Parsed summaries are now kept in memory and re-read only when their file changes. The store's share of a page load drops from about 50 ms to 8 ms in `BenchmarkFileIndexPage` (1000 runs, Apple Silicon laptop); a slower disk should gain more. Nothing to configure, and runs edited, restored or deleted by hand under `data_dir` still show up on the next load.
 
 ### Fixed
+
+- **Terminal colour codes no longer clutter logs on the run page** — tools that force colour left `[32m` and the like all over the output. The page strips escape sequences; the full log and the API still return exactly what the step wrote.
 
 - **Full-log links on the run page work when an API token is set** — a shortened log pointed at `/api/runs/{id}/logs`, which wants a bearer token that a browser doesn't send, so it answered `401`. The dashboard now has its own `GET /runs/{id}/logs` (`?job=&step=` for one step). ⚠️ **It is as open as the pages are.** The dashboard has always shown the last 64 KB of each log to anyone who can reach it, and now links to all of it. If your proxy doesn't ask for a login, see [Protect the dashboard](docs/deployment.md#protect-the-dashboard).
 

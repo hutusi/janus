@@ -20,7 +20,7 @@
       {{with repoName .Run.Event.RepoURL}}<strong>{{trunc 200 .}}</strong> ·{{end}}
       {{with .Run.WorkflowName}}{{trunc 200 .}} ·{{end}}
       {{.Run.Event.Kind}} on {{trunc 200 .Run.Event.Target}}{{if .Run.Event.SHA}} <code>{{shortID .Run.Event.SHA}}</code>{{end}} ·
-      created {{reltime .Run.CreatedAt}} ·
+      created {{template "time" .Run.CreatedAt}} ·
       duration {{template "dur" .Run}}
     </p>
     {{with reason .Run.Reason}}<p class="reason">{{.}}</p>{{end}}
@@ -33,8 +33,8 @@
       {{range .Steps}}
       {{if .HasLog}}
       <details class="step" id="{{.ID}}"{{if .Open}} open{{end}}>
-        <summary>{{template "stephead" .}}</summary>
-        {{if ne (firstLine .Command) .Command}}<pre class="script">{{trunc 1000 .Command}}</pre>{{end}}
+        <summary class="head">{{template "stephead" .}}</summary>
+        {{with .Script}}<pre class="script">{{.}}</pre>{{end}}
         {{if .Log.Text}}<pre class="log" tabindex="0">{{.Log.Text}}</pre>{{end}}
         <p class="lognote muted">
           {{- if .Log.Omitted}}Output not shown: page size limit reached.
@@ -43,7 +43,7 @@
           <a href="/runs/{{$.Run.ID}}/logs?job={{.Job}}&amp;step={{.Index}}">Full log</a></p>
       </details>
       {{else}}
-      <div class="step">{{template "stephead" .}}</div>
+      <div class="step head">{{template "stephead" .}}</div>
       {{end}}
       {{end}}
     </section>
@@ -54,6 +54,6 @@
 </html>{{end}}
 
 {{define "stephead"}}<span class="status status-{{.Status}}">{{.Status}}</span>
-          <code>{{firstLine .Command}}</code>
-          {{if ne .ExitCode 0}}<span class="muted">exit {{.ExitCode}}</span>{{end}}
-          <span class="muted">{{template "dur" .}}</span>{{end}}
+          <code>{{.Head}}</code>
+          {{if ne .ExitCode 0}}<span class="exit">exit {{.ExitCode}}</span>{{end}}
+          <span class="muted dur">{{template "dur" .}}</span>{{end}}

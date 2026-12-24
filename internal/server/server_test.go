@@ -731,7 +731,7 @@ func TestRunPageFavoursTheFailingStep(t *testing.T) {
 		"a passing log, closed":            `<details class="step" id="step-0-0">`,
 		"a note on the log that lost out":  "page size limit reached",
 		"a link to that log":               `href="/runs/r/logs?job=build&amp;step=1"`,
-		"the skipped step, with no toggle": `<div class="step"><span class="status status-skipped">`,
+		"the skipped step, with no toggle": `<div class="step head"><span class="status status-skipped">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("run page misses %s (%q)", what, want)

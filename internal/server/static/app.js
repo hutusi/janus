@@ -1,5 +1,5 @@
-// The dashboard's only script. The pages are complete without it. With it,
-// durations tick, and a page with an active run updates in place instead of
+// The dashboard's only script. The pages are complete without it. With it, times
+// are local, durations tick, and a page with an active run updates in place instead of
 // reloading, so the scroll position, open logs and selected text survive.
 (function () {
   "use strict";
@@ -21,6 +21,18 @@
     var elapsed = performance.now() - anchor;
     document.querySelectorAll(".elapsed[data-started]").forEach(function (el) {
       el.textContent = formatDuration(serverNow - Number(el.dataset.started) + elapsed);
+    });
+  }
+
+  function pad(n) { return String(n).padStart(2, "0"); }
+
+  // Show times in the reader's time zone; the server renders them in UTC.
+  function localTimes(root) {
+    root.querySelectorAll("time[datetime]").forEach(function (el) {
+      var t = new Date(el.dateTime);
+      el.title = t.toString();
+      el.textContent = t.getFullYear() + "-" + pad(t.getMonth() + 1) + "-" + pad(t.getDate()) +
+        " " + pad(t.getHours()) + ":" + pad(t.getMinutes()) + ":" + pad(t.getSeconds());
     });
   }
 
@@ -63,6 +75,7 @@
       logs.set(d.id, { open: d.open, top: log ? log.scrollTop : 0, follow: !log || atBottom(log) });
     });
 
+    localTimes(next);
     main.replaceWith(next);
     next.querySelectorAll("details").forEach(function (d) {
       var was = logs.get(d.id);
@@ -143,6 +156,7 @@
     if (!document.hidden && currentMain().dataset.refresh) refresh();
   });
   setInterval(tick, 1000);
+  localTimes(document);
   showEnds(document);
   start();
 })();
