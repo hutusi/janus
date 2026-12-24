@@ -25,25 +25,35 @@
     </p>
     {{with reason .Run.Reason}}<p class="reason">{{.}}</p>{{end}}
 
-    <div class="jobs">
-      {{range .Run.Jobs}}
-      <div class="job">
-        <span class="status status-{{.Status}}">{{.Status}}</span> <strong>{{trunc 200 .Name}}</strong>
+    {{range .Jobs}}
+    <section class="job">
+      <h3><span class="status status-{{.Status}}">{{.Status}}</span> {{trunc 200 .Name}}
         <span class="muted">{{template "dur" .}}</span>
-        {{if .Needs}}<span class="muted">needs {{needs .Needs}}</span>{{end}}
-        <div class="steps">
-          {{range .Steps}}
-          <div><span class="status status-{{.Status}}">{{.Status}}</span>
-            <code>{{trunc 1000 .Command}}</code> {{if ne .ExitCode 0}}<span class="muted">exit {{.ExitCode}}</span>{{end}}
-            <span class="muted">{{template "dur" .}}</span></div>
-          {{end}}
-        </div>
-      </div>
+        {{if .Needs}}<span class="muted">needs {{needs .Needs}}</span>{{end}}</h3>
+      {{range .Steps}}
+      {{if .HasLog}}
+      <details class="step" id="{{.ID}}"{{if .Open}} open{{end}}>
+        <summary>{{template "stephead" .}}</summary>
+        {{if ne (firstLine .Command) .Command}}<pre class="script">{{trunc 1000 .Command}}</pre>{{end}}
+        {{if .Log.Text}}<pre class="log" tabindex="0">{{.Log.Text}}</pre>{{end}}
+        <p class="lognote muted">
+          {{- if .Log.Omitted}}Output not shown: page size limit reached.
+          {{- else if .Log.Truncated}}Only the end is shown: earlier output truncated.
+          {{- else if not .Log.Text}}No output{{if not .Status.Terminal}} yet{{end}}.{{end}}
+          <a href="/runs/{{$.Run.ID}}/logs?job={{.Job}}&amp;step={{.Index}}">Full log</a></p>
+      </details>
+      {{else}}
+      <div class="step">{{template "stephead" .}}</div>
       {{end}}
-    </div>
-
-    <h2>Logs</h2>
-    <pre>{{.Logs}}</pre>
+      {{end}}
+    </section>
+    {{end}}
+    {{if .Jobs}}<p><a href="/runs/{{.Run.ID}}/logs">Full logs of all steps</a></p>{{end}}
   </main>
 </body>
 </html>{{end}}
+
+{{define "stephead"}}<span class="status status-{{.Status}}">{{.Status}}</span>
+          <code>{{firstLine .Command}}</code>
+          {{if ne .ExitCode 0}}<span class="muted">exit {{.ExitCode}}</span>{{end}}
+          <span class="muted">{{template "dur" .}}</span>{{end}}

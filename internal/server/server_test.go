@@ -1,11 +1,11 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net"
@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -636,16 +637,16 @@ func TestRunPageTotalBudget(t *testing.T) {
 	}
 	for i := range steps {
 		w, _ := st.LogWriter("many", "build", i)
-		_, _ = io.WriteString(w, strings.Repeat("x", 64))
+		_, _ = io.WriteString(w, strings.Repeat("~", 64))
 		_ = w.Close()
 	}
 
 	body := getText(t, ts.URL+"/runs/many")
-	// The rendered log content must be bounded near the total budget, not the
-	// full 20×64 = 1280 bytes. Count the log payload ('x') rather than the
-	// whole HTML (which also carries a bounded per-step status table).
-	if xs := strings.Count(body, "x"); int64(xs) > runPageTotalBytes {
-		t.Errorf("log content not bounded by the total budget: %d 'x' bytes rendered", xs)
+	// The rendered log content must be bounded by the total budget, not the
+	// full 20×64 = 1280 bytes. Count the log payload ('~') rather than the
+	// whole HTML (which also carries a bounded row per step).
+	if n := strings.Count(body, "~"); n == 0 || int64(n) > runPageTotalBytes {
+		t.Errorf("log content not bounded by the total budget: %d '~' bytes rendered", n)
 	}
 	if !strings.Contains(body, "page size limit reached") {
 		t.Error("run page should note that remaining step logs were omitted")
@@ -664,58 +665,148 @@ func (c *countingStore) ReadLogsTail(runID, job string, step int, maxBytes int64
 	return c.Store.ReadLogsTail(runID, job, step, maxBytes)
 }
 
-func TestWriteRunLogsTailStopsReadingWhenFull(t *testing.T) {
+func TestJobViewsStopReadingWhenFull(t *testing.T) {
 	cs := &countingStore{Store: store.NewMemory()}
 	srv := New(cs, nil, "test", WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 
-	const total, perStep int64 = 100, 100
+	const total, perStep int64 = 250, 100
 	steps := make([]*model.StepRun, 500)
 	for i := range steps {
 		steps[i] = &model.StepRun{Index: i, Status: model.StatusSuccess}
 		w, _ := cs.LogWriter("r", "build", i)
-		_, _ = io.WriteString(w, strings.Repeat("x", 200)) // each step overflows the budget
+		_, _ = io.WriteString(w, strings.Repeat("x", 200)) // each step overflows its share
 		_ = w.Close()
 	}
 	run := &model.Run{ID: "r", Status: model.StatusSuccess,
 		Jobs: []*model.JobRun{{Name: "build", Status: model.StatusSuccess, Steps: steps}}}
 
-	var buf bytes.Buffer
-	srv.writeRunLogsTail(&buf, run, perStep, total)
-
-	// The budget is spent within the first step or two — the render must not
-	// have read all 500 step logs from the store.
-	if cs.tailReads > 3 {
-		t.Errorf("renderer read %d step logs, want it to stop once the budget was spent", cs.tailReads)
+	shown := 0
+	for _, v := range srv.jobViews(run, perStep, total)[0].Steps {
+		shown += len(v.Log.Text)
+		if (v.Log.Text == "") != v.Log.Omitted {
+			t.Fatalf("step %d: %d bytes shown, omitted = %v", v.Index, len(v.Log.Text), v.Log.Omitted)
+		}
+	}
+	if int64(shown) != total {
+		t.Errorf("page shows %d bytes of logs, want the whole budget of %d and no more", shown, total)
+	}
+	// Three reads spend the budget. The other 497 logs must not be read at all.
+	if cs.tailReads != 3 {
+		t.Errorf("read %d step logs, want 3", cs.tailReads)
 	}
 }
 
-func TestWriteRunLogsTailBounded(t *testing.T) {
-	st := store.NewMemory()
-	srv := New(st, nil, "test", WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+// Enough output from the steps before it used to push the failing step's log off
+// the page, which is the one log a reader came for.
+func TestRunPageFavoursTheFailingStep(t *testing.T) {
+	runPageStepTailBytes, runPageTotalBytes = 100, 120 // the failing log, most of one other
+	t.Cleanup(func() { runPageStepTailBytes, runPageTotalBytes = 64<<10, 1<<20 })
 
-	// A long job name (would blow a header) plus several oversized step logs —
-	// everything (headers, markers, tails) must stay within the total budget.
-	const total, perStep int64 = 500, 100
-	longName := strings.Repeat("j", 300)
-	steps := make([]*model.StepRun, 10)
-	for i := range steps {
-		steps[i] = &model.StepRun{Index: i, Status: model.StatusSuccess}
-		w, _ := st.LogWriter("r", longName, i)
-		_, _ = io.WriteString(w, strings.Repeat("x", 400))
+	st := store.NewMemory()
+	ts := newTestServerStore(t, st)
+	run := &model.Run{ID: "r", Status: model.StatusFailed, CreatedAt: time.Now(), Jobs: []*model.JobRun{
+		{Name: "build", Status: model.StatusSuccess, Steps: []*model.StepRun{
+			{Index: 0, Command: "make one", Status: model.StatusSuccess}, {Index: 1, Command: "make two", Status: model.StatusSuccess}}},
+		{Name: "test", Status: model.StatusFailed, Steps: []*model.StepRun{
+			{Index: 0, Command: "make test\nmake report", Status: model.StatusFailed, ExitCode: 2}, {Index: 1, Command: "make last", Status: model.StatusSkipped}}},
+	}}
+	if err := st.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []struct {
+		job  string
+		step int
+		text string
+	}{{"build", 0, strings.Repeat("a", 200)}, {"build", 1, strings.Repeat("b", 200)}, {"test", 0, "assertion failed: 1 != 2"}} {
+		w, _ := st.LogWriter("r", l.job, l.step)
+		_, _ = io.WriteString(w, l.text)
 		_ = w.Close()
 	}
-	run := &model.Run{ID: "r", Status: model.StatusSuccess,
-		Jobs: []*model.JobRun{{Name: longName, Status: model.StatusSuccess, Steps: steps}}}
 
-	var buf bytes.Buffer
-	srv.writeRunLogsTail(&buf, run, perStep, total)
-
-	const trailerMax = 160 // the fixed "page size limit reached …" trailer
-	if int64(buf.Len()) > total+trailerMax {
-		t.Errorf("rendered logs = %d bytes, want <= %d (budget %d + trailer)", buf.Len(), total+trailerMax, total)
+	body := getText(t, ts.URL+"/runs/r")
+	for what, want := range map[string]string{
+		"the failing log, open":            `<details class="step" id="step-1-0" open>`,
+		"its text":                         "assertion failed: 1 != 2",
+		"its command in full":              "make test\nmake report</pre>",
+		"a passing log, closed":            `<details class="step" id="step-0-0">`,
+		"a note on the log that lost out":  "page size limit reached",
+		"a link to that log":               `href="/runs/r/logs?job=build&amp;step=1"`,
+		"the skipped step, with no toggle": `<div class="step"><span class="status status-skipped">`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("run page misses %s (%q)", what, want)
+		}
 	}
-	if !strings.Contains(buf.String(), "page size limit reached") {
-		t.Error("a truncated render should end with the page-limit trailer")
+}
+
+func TestDropPartialLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"rtial\nsecond\nthird\n":  "second\nthird\n",
+		"no newline at all":       "no newline at all",
+		"\xbf\xaedone":            "done", // the end of a split character
+		"a very long only line\n": "a very long only line\n",
+		"":                        "",
+	} {
+		if got := string(dropPartialLine([]byte(in))); got != want {
+			t.Errorf("dropPartialLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A browser following a link sends no bearer token, so the dashboard's full-log
+// links need a route of their own; pointing at /api made each one a 401 as soon
+// as an api_token was configured.
+func TestDashboardFullLogs(t *testing.T) {
+	st := store.NewMemory()
+	run := &model.Run{ID: "r", Status: model.StatusSuccess, CreatedAt: time.Now(), Jobs: []*model.JobRun{
+		{Name: "unit tests", Status: model.StatusSuccess, Steps: []*model.StepRun{{Index: 0, Status: model.StatusSuccess}, {Index: 1, Status: model.StatusSuccess}}}}}
+	if err := st.SaveRun(run); err != nil {
+		t.Fatal(err)
+	}
+	for i, text := range []string{"first <b>step</b>", "second step"} {
+		w, _ := st.LogWriter("r", "unit tests", i)
+		_, _ = io.WriteString(w, text)
+		_ = w.Close()
+	}
+	srv := New(st, nil, "test", WithAPIToken(testAPIToken), WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	get := func(path string) (int, string, string) {
+		t.Helper()
+		resp, err := http.Get(ts.URL + path) // no Authorization header
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Get("Content-Type"), string(body)
+	}
+
+	// Follow the link the page renders, so its escaping is covered too.
+	_, _, page := get("/runs/r")
+	m := regexp.MustCompile(`href="(/runs/r/logs\?job=[^"]*step=0)"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("run page has no full-log link for step 0:\n%s", page)
+	}
+	code, ctype, body := get(html.UnescapeString(m[1]))
+	if code != http.StatusOK || body != "first <b>step</b>" || ctype != "text/plain; charset=utf-8" {
+		t.Errorf("step log = %d %q %q", code, ctype, body)
+	}
+	if code, _, body := get("/runs/r/logs"); code != http.StatusOK || !strings.Contains(body, "first <b>step</b>") || !strings.Contains(body, "second step") {
+		t.Errorf("whole-run log = %d %q", code, body)
+	}
+	for _, path := range []string{
+		"/runs/absent/logs", "/runs/r/logs?job=nope&step=0", "/runs/r/logs?job=unit+tests&step=7",
+		"/runs/r/logs?job=unit+tests", "/runs/r/logs?step=0", "/runs/r/logs?job=..%2f..%2frun&step=0",
+	} {
+		if code, _, _ := get(path); code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, code)
+		}
+	}
+	// The API itself stays behind the token.
+	if code, _, _ := get("/api/runs/r/logs"); code != http.StatusUnauthorized {
+		t.Errorf("GET /api/runs/r/logs without a token = %d, want 401", code)
 	}
 }
 

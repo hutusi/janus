@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -121,6 +122,41 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeRunLogs(w, run)
+}
+
+// handleRunLogs serves full logs as plain text for the dashboard's links: one
+// step's with ?job=&step=, otherwise the whole run's. It exists beside the /api
+// route because a browser following a link sends no bearer token, so with an
+// api_token configured every full-log link was a 401. Like the pages, it is open
+// unless a proxy protects it. There is no ?follow=1 here; the page refreshes.
+func (s *Server) handleRunLogs(w http.ResponseWriter, r *http.Request) {
+	run, status, msg := s.loadRun(r.PathValue("id"))
+	if run == nil {
+		http.Error(w, msg, status)
+		return
+	}
+	q := r.URL.Query()
+	if !q.Has("job") && !q.Has("step") {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		s.writeRunLogs(w, run)
+		return
+	}
+	step, err := strconv.Atoi(q.Get("step"))
+	if err != nil || !hasStep(run, q.Get("job"), step) {
+		http.Error(w, "this run has no such job and step", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	s.copyStep(w, run.ID, q.Get("job"), step)
+}
+
+func hasStep(run *model.Run, job string, step int) bool {
+	for _, jr := range run.Jobs {
+		if jr.Name == job {
+			return slices.ContainsFunc(jr.Steps, func(sr *model.StepRun) bool { return sr.Index == step })
+		}
+	}
+	return false
 }
 
 // writeRunLogs writes every step's logs in job/step order, each under a header.

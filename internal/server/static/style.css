@@ -23,6 +23,9 @@ pre { background: #8881; padding: 1rem; overflow-x: auto; border-radius: 6px; wh
 .title { font-weight: 600; }
 .sub { font-size: .85em; margin-top: .15rem; }
 .reason { font-size: .85em; margin-top: .25rem; border-left: 3px solid #8886; padding-left: .5rem; overflow-wrap: anywhere; }
-.jobs { margin: 1rem 0; }
-.job { margin: .4rem 0; }
-.steps { margin: .2rem 0 .6rem 1.2rem; }
+.job { margin: 1.5rem 0; }
+.job h3 { font-size: 1rem; margin: 0 0 .4rem; }
+.step { margin: .3rem 0 .3rem 1.2rem; }
+.step summary { cursor: pointer; }
+.log { max-height: 70vh; overflow: auto; overflow-wrap: anywhere; }
+.lognote { font-size: .85em; margin: .3rem 0 .8rem; }

@@ -72,8 +72,11 @@ Notes:
 - **`POST /api/trigger` always requires an API token** — it runs code on the
   host, so without a token it is **disabled** (`403`). Read endpoints
   (`GET /api/runs…`) require the token only when one is configured.
-- The HTML dashboard (`/`, `/runs/{id}`) is **not** behind the API token. Put a
-  reverse proxy in front if it must be protected.
+- The HTML dashboard (`/`, `/runs/{id}`, `/runs/{id}/logs`) is **not** behind the
+  API token, and has no login of its own. **Anyone who can reach it can read every
+  run's full logs.** Unless that is intended, keep Janus on a loopback address
+  behind a reverse proxy that asks for a login
+  ([Protect the dashboard](deployment.md#protect-the-dashboard)).
 - On `SIGINT`/`SIGTERM`, Janus stops accepting requests and waits up to 30s for
   in-flight runs to finish; overrunning runs are cancelled (process-group
   kill) and recorded as `cancelled`. After a crash or hard kill, the next

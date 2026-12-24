@@ -8,9 +8,11 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hutusi/janus/internal/model"
 )
@@ -18,7 +20,7 @@ import (
 // The HTML run page buffers its output and auto-refreshes, so it must be
 // bounded regardless of log size or step count: at most runPageStepTailBytes
 // of each step's log (its interesting end) and at most runPageTotalBytes across
-// the whole page. Only the tail is shown, with a pointer to the full logs.
+// the whole page. Only the tail is shown, with a link to the full log.
 // Vars so tests can shrink them.
 var (
 	runPageStepTailBytes int64 = 64 << 10 // per step
@@ -56,6 +58,14 @@ var templateFuncs = template.FuncMap{
 	// or workflow name, branch) so a large value stored on an old run — or one
 	// that predates the ingestion caps — can't bloat the page.
 	"trunc": truncate,
+	// firstLine is a multi-line command's heading.
+	"firstLine": func(s string) string {
+		line, _, more := strings.Cut(strings.TrimSpace(s), "\n")
+		if more {
+			line += " …"
+		}
+		return truncate(200, line)
+	},
 	// needs renders a job's needs list, bounded like trunc.
 	"needs": func(n []string) string {
 		return truncate(200, strings.Join(n, ", "))
@@ -188,9 +198,32 @@ func (s *Server) handleFavicon(w http.ResponseWriter, _ *http.Request) {
 // runPageData is the model for the run-detail page.
 type runPageData struct {
 	Run     *model.Run
-	Logs    string
+	Jobs    []jobView
 	Refresh bool // auto-refresh while the run is not terminal
 	Version string
+}
+
+// jobView and stepView are a run's jobs and steps as the page shows them, with
+// each step's log beside it.
+type jobView struct {
+	*model.JobRun
+	Steps []*stepView
+}
+
+type stepView struct {
+	*model.StepRun
+	Job    string
+	ID     string // element id, stable across refreshes
+	HasLog bool   // the step ran, or is running
+	Open   bool   // show the log without a click
+	Log    stepLog
+}
+
+// stepLog is the part of a step's output the page shows.
+type stepLog struct {
+	Text      string
+	Truncated bool // Text is only the end of the log
+	Omitted   bool // the page's budget was spent on other steps
 }
 
 func (s *Server) handleRunPage(w http.ResponseWriter, r *http.Request) {
@@ -199,86 +232,99 @@ func (s *Server) handleRunPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, status)
 		return
 	}
-	var logs bytes.Buffer
-	s.writeRunLogsTail(&logs, run, runPageStepTailBytes, runPageTotalBytes)
 	s.render(w, "run.html", runPageData{
 		Run:     run,
-		Logs:    logs.String(),
+		Jobs:    s.jobViews(run, runPageStepTailBytes, runPageTotalBytes),
 		Refresh: !run.Status.Terminal(),
 		Version: s.version,
 	})
 }
 
-// limitedWriter caps how many bytes reach the underlying writer. Writes past
-// the budget are dropped and flip truncated; Write always reports len(p) so
-// callers (Fprintf, io.Copy, io.WriteString) never see a short write and retry.
-type limitedWriter struct {
-	w         io.Writer
-	remaining int64
-	truncated bool
-}
-
-func (lw *limitedWriter) Write(p []byte) (int, error) {
-	if lw.remaining <= 0 {
-		lw.truncated = true
-		return len(p), nil
-	}
-	if int64(len(p)) > lw.remaining {
-		_, err := lw.w.Write(p[:lw.remaining])
-		lw.remaining = 0
-		lw.truncated = true
-		return len(p), err
-	}
-	n, err := lw.w.Write(p)
-	lw.remaining -= int64(n)
-	return n, err
-}
-
-// writeRunLogsTail is writeRunLogs for the HTML page: it renders the last
-// perStep bytes of each step (with a marker when truncated). Everything —
-// headers, markers, and tails — goes through a byte-limited writer, so the
-// rendered logs are hard-capped at total regardless of job-name length, step
-// count, or log size. The API snapshot and streaming endpoints keep using the
-// unbounded writeRunLogs / streamStep.
-func (s *Server) writeRunLogsTail(w io.Writer, run *model.Run, perStep, total int64) {
-	lw := &limitedWriter{w: w, remaining: total}
-	for _, jr := range run.Jobs {
-		for _, sr := range jr.Steps {
-			// Stop reading once the budget is spent: without this the loop would
-			// still call ReadLogsTail for every remaining step, reading the
-			// whole log set from disk (gigabytes) just to drop it.
-			if lw.remaining <= 0 {
-				lw.truncated = true
-				goto done
+// jobViews pairs every step of run with the end of its log: at most perStep bytes
+// each and total bytes together, however many steps there are.
+//
+// The budget goes to failed steps first, then running ones, and only then to the
+// rest in order. Spending it in job order meant that enough output from passing
+// steps left nothing for the failing one, the log people open the page for.
+func (s *Server) jobViews(run *model.Run, perStep, total int64) []jobView {
+	jobs := make([]jobView, len(run.Jobs))
+	var withLogs []*stepView
+	for i, jr := range run.Jobs {
+		jobs[i] = jobView{JobRun: jr, Steps: make([]*stepView, len(jr.Steps))}
+		for j, sr := range jr.Steps {
+			v := &stepView{
+				StepRun: sr,
+				Job:     jr.Name,
+				ID:      fmt.Sprintf("step-%d-%d", i, sr.Index),
+				HasLog:  sr.Status != model.StatusPending && sr.Status != model.StatusSkipped,
+				Open:    logPriority(sr.Status) < 2,
 			}
-			_, _ = fmt.Fprintf(lw, "=== %s / step %d [%s] ===\n", jr.Name, sr.Index, sr.Status)
-			s.copyStepTail(lw, run.ID, jr.Name, sr.Index, perStep)
-			_, _ = io.WriteString(lw, "\n")
+			jobs[i].Steps[j] = v
+			if v.HasLog {
+				withLogs = append(withLogs, v)
+			}
 		}
 	}
-done:
-	if lw.truncated {
-		// A fixed trailer, written outside the budget (so its own bytes can't
-		// be dropped), telling the reader where the full logs live.
-		_, _ = fmt.Fprintf(w, "\n… (page size limit reached — output truncated; full logs at /api/runs/%s/logs)\n", run.ID)
+	slices.SortStableFunc(withLogs, func(a, b *stepView) int {
+		return cmp.Compare(logPriority(a.Status), logPriority(b.Status))
+	})
+	for _, v := range withLogs {
+		// Once the budget is spent, stop reading: otherwise every remaining log
+		// would be read from disk just to be dropped.
+		if total <= 0 {
+			v.Log.Omitted = true
+			continue
+		}
+		var read int64
+		v.Log, read = s.stepTail(run.ID, v.Job, v.Index, min(perStep, total))
+		total -= read
+	}
+	return jobs
+}
+
+// logPriority orders steps by how much a reader wants their log; below 2, enough
+// to show it unasked.
+func logPriority(s model.Status) int {
+	switch s {
+	case model.StatusFailed:
+		return 0
+	case model.StatusRunning:
+		return 1
+	default:
+		return 2
 	}
 }
 
-// copyStepTail writes at most maxBytes of one step's log through w, prefixed
-// with a marker when the log was longer so the reader knows the start was cut.
-// The tail is read into memory first (bounded by maxBytes) so the marker leads.
-func (s *Server) copyStepTail(w io.Writer, runID, job string, step int, maxBytes int64) {
+// stepTail reads at most maxBytes from the end of one step's log, and reports how
+// many bytes it read.
+func (s *Server) stepTail(runID, job string, step int, maxBytes int64) (stepLog, int64) {
 	rc, truncated, err := s.store.ReadLogsTail(runID, job, step, maxBytes)
 	if err != nil {
 		s.logger.Warn("read logs failed", "run", runID, "job", job, "step", step, "err", err)
-		return
+		return stepLog{}, 0
 	}
 	defer func() { _ = rc.Close() }()
 	tail, _ := io.ReadAll(rc) // bounded by maxBytes
+	read := int64(len(tail))
 	if truncated {
-		_, _ = fmt.Fprintf(w, "… (earlier output truncated — full logs at /api/runs/%s/logs?job=%s&step=%d)\n", runID, job, step)
+		tail = dropPartialLine(tail)
 	}
-	_, _ = w.Write(tail)
+	return stepLog{Text: string(tail), Truncated: truncated}, read
+}
+
+// dropPartialLine removes what a cut at an arbitrary byte left of the first line,
+// which can start inside a character. A tail that is mostly one long line keeps
+// it, less any split character.
+func dropPartialLine(tail []byte) []byte {
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 && i < len(tail)/2 {
+		return tail[i+1:]
+	}
+	for i := 0; i < len(tail) && i < utf8.UTFMax; i++ {
+		if utf8.RuneStart(tail[i]) {
+			return tail[i:]
+		}
+	}
+	return tail
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data any) {

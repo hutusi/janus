@@ -18,11 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The run page shows each step's log under the step** — logs used to be one block at the bottom of the page, in job order. Each step now has its own collapsible log, open for failed and running steps and closed for the rest. The page still shows at most 64 KB per step and 1 MB in total, but spends that on failed steps first; before, enough output from passing steps pushed the failing step's log off the page. A log cut at the front now starts at a whole line.
+
 - **Dashboard pages carry browser protections** — every response now sets a Content-Security-Policy that allows only what Janus itself serves (no inline script or style, no framing), `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`. The dashboard shows text that anyone who can push controls, such as branch names, commit titles and log output. It was already escaped; this is the second line of defence. The stylesheet and script moved from every page into files under `/static/`, whose URLs contain a content hash, so browsers cache them for good and still pick up a new version right after an upgrade. ⚠️ A page that embeds the dashboard in a frame will stop working, and a reverse proxy that forwards only selected paths needs `/static/` added.
 
 - **The dashboard's run list loads about six times faster with a full history** — each load opened and parsed every run's `summary.json` twice, once to list and once to count: 2,000 reads at the default `history_limit` of 1000, every five seconds for each tab open on an active run. Pruning scanned them all again after every run. Parsed summaries are now kept in memory and re-read only when their file changes. The store's share of a page load drops from about 50 ms to 8 ms in `BenchmarkFileIndexPage` (1000 runs, Apple Silicon laptop); a slower disk should gain more. Nothing to configure, and runs edited, restored or deleted by hand under `data_dir` still show up on the next load.
 
 ### Fixed
+
+- **Full-log links on the run page work when an API token is set** — a shortened log pointed at `/api/runs/{id}/logs`, which wants a bearer token that a browser doesn't send, so it answered `401`. The dashboard now has its own `GET /runs/{id}/logs` (`?job=&step=` for one step). ⚠️ **It is as open as the pages are.** The dashboard has always shown the last 64 KB of each log to anyone who can reach it, and now links to all of it. If your proxy doesn't ask for a login, see [Protect the dashboard](docs/deployment.md#protect-the-dashboard).
 
 - **Long text is cut between characters** — titles, commands, branch names and reasons were shortened by bytes, which could split a Chinese or accented character and end the text in `�`. The same applies to the stored `reason`.
 

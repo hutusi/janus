@@ -91,6 +91,7 @@ func (s *Server) routes() {
 	// Read-only HTML dashboard (unauthenticated; put a proxy in front if needed).
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /runs/{id}", s.handleRunPage)
+	s.mux.HandleFunc("GET /runs/{id}/logs", s.handleRunLogs)
 	s.mux.HandleFunc("GET /favicon.svg", s.handleFavicon)
 	s.mux.HandleFunc("GET /static/", s.handleStatic)
 }
