@@ -383,6 +383,13 @@ These produce a clear validation error rather than running:
   `needs` one — are marked `skipped` up front and never launched; a skipped job
   is not a failure.
 - A step fails on the first non-zero exit; that fails the job.
+- **Background processes end with the job.** A step can start a server for later
+  steps of the same job to use (`./server >server.log 2>&1 &`). When the job
+  finishes, whatever its steps left running is killed. To start something that
+  must outlive the job, such as a deployed service, hand it to a service manager,
+  or give it its own session (`setsid ./server >server.log 2>&1 &` on Linux):
+  Janus tracks a step's process group, which a new session leaves. On Windows
+  background processes are not cleaned up.
 - On the first job failure the run is **fail-fast**: in-flight processes are
   cancelled and not-yet-started jobs are marked skipped. The run itself is
   `failed` — the run-level `cancelled` status means external interruption:

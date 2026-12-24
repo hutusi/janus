@@ -108,7 +108,8 @@ trigger (webhook / manual API; the CLI has its own synchronous path)
                             (default /bin/sh on unix, cmd on Windows; or shell:)
           env merge (curated base → workflow → job → step), ${{...}} interpolation
           combined stdout+stderr streamed to store.LogWriter (+ CLI tee)
-          process group per step; cancel/timeout kills the whole group
+          process group per step; cancel/timeout kills the whole group, and job
+          end kills any group a finished step left running
       store.UpdateRun on every status change
   → workspace cleaned up; non-terminal jobs/steps marked skipped
 ```

@@ -68,15 +68,29 @@ func (e *Engine) executeJob(ctx context.Context, rs *runState, job *model.Job, j
 		jr.StartedAt = time.Now()
 	})
 
+	var lingering []int // process groups that outlived the step that started them
 	final := model.StatusSuccess
 	for i := range job.Steps {
 		if ctx.Err() != nil {
 			final = model.StatusCancelled
 			break
 		}
-		if st := e.runStep(ctx, rs, job, jr, jr.Steps[i], job.Steps[i]); st != model.StatusSuccess {
+		st, pgid := e.runStep(ctx, rs, job, jr, jr.Steps[i], job.Steps[i])
+		if pgid != 0 {
+			lingering = append(lingering, pgid)
+		}
+		if st != model.StatusSuccess {
 			final = st
 			break
+		}
+	}
+	// A step may leave a server running for later steps to use, so this waits for
+	// the job to end — but no longer: nothing else would stop these processes, and
+	// each would hold its ports, memory and deleted workspace until the daemon
+	// restarts.
+	for _, pgid := range lingering {
+		if err := killGroup(pgid); err == nil {
+			rs.logger.Info("killed processes a job left running", "run", rs.run.ID, "job", jr.Name, "pgid", pgid)
 		}
 	}
 
@@ -93,8 +107,9 @@ func (e *Engine) executeJob(ctx context.Context, rs *runState, job *model.Job, j
 }
 
 // runStep runs a single step as a host process, streaming combined stdout+stderr
-// to the store (and the optional tee).
-func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *model.JobRun, sr *model.StepRun, step model.Step) model.Status {
+// to the store (and the optional tee). Besides the step's status it returns the
+// process group of anything the step left running, or 0; the caller must end it.
+func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *model.JobRun, sr *model.StepRun, step model.Step) (model.Status, int) {
 	rs.update(func() {
 		sr.Status = model.StatusRunning
 		sr.StartedAt = time.Now()
@@ -108,7 +123,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 			sr.ExitCode = -1
 			sr.FinishedAt = time.Now()
 		})
-		return model.StatusFailed
+		return model.StatusFailed, 0
 	}
 	defer func() {
 		if cerr := closeLog(); cerr != nil {
@@ -124,7 +139,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 			sr.ExitCode = -1
 			sr.FinishedAt = time.Now()
 		})
-		return model.StatusFailed
+		return model.StatusFailed, 0
 	}
 
 	// A per-step timeout (if configured) cancels only this step; the run ctx
@@ -148,6 +163,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 	cmd.WaitDelay = 2 * time.Second
 
 	runErr := cmd.Run()
+	lingering := lingeringGroup(cmd)
 	timedOut := e.stepTimeout > 0 && errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	if timedOut {
 		_, _ = fmt.Fprintf(w, "\njanus: step timed out after %s\n", e.stepTimeout)
@@ -171,7 +187,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 		sr.ExitCode = code
 		sr.FinishedAt = time.Now()
 	})
-	return status
+	return status, lingering
 }
 
 // classify maps a command's run error to an exit code and status. A run-level

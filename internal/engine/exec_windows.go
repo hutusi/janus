@@ -31,3 +31,11 @@ func setProcessGroup(cmd *exec.Cmd) {
 		return kill.Run()
 	}
 }
+
+// killGroup and lingeringGroup support ending what a finished step left running
+// (see exec_unix.go). Windows has no process groups, and
+// taskkill /T walks the tree down from a parent that has already exited by then,
+// so a process a step leaves in the background is not cleaned up.
+func killGroup(int) error { return nil }
+
+func lingeringGroup(*exec.Cmd) int { return 0 }
