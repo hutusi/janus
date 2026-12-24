@@ -1,5 +1,6 @@
-// The dashboard's only script. The pages are complete without it: it keeps
-// durations ticking between refreshes.
+// The dashboard's only script. The pages are complete without it. With it,
+// durations tick, and a page with an active run updates in place instead of
+// reloading, so the scroll position, open logs and selected text survive.
 (function () {
   "use strict";
 
@@ -23,8 +24,125 @@
     });
   }
 
-  serverNow = Number(document.querySelector("main").dataset.now);
-  anchor = performance.now();
-  tick();
+  function currentMain() { return document.querySelector("main"); }
+
+  // Logs the reader opened or closed by hand: their choice outlives the server's
+  // opinion of which logs matter. A click also covers the keyboard, and fires
+  // before the browser toggles the element.
+  var chosen = new Map();
+  document.addEventListener("click", function (e) {
+    var summary = e.target.closest("summary");
+    if (summary) chosen.set(summary.parentElement.id, !summary.parentElement.open);
+  });
+
+  function atBottom(el) { return el.scrollTop + el.clientHeight >= el.scrollHeight - 4; }
+
+  // A log's end is the part worth seeing first when it failed or is still going.
+  function showEnds(root) {
+    root.querySelectorAll("details[open] > .log").forEach(function (log) {
+      log.scrollTop = log.scrollHeight;
+    });
+  }
+
+  // selectorFor finds a focusable element's counterpart in the next rendering.
+  // Without it, someone tabbing through a live page is thrown back to the top
+  // every few seconds.
+  function selectorFor(el) {
+    if (el.tagName === "A") return 'a[href="' + CSS.escape(el.getAttribute("href")) + '"]';
+    var step = el.closest("details");
+    return step && "#" + CSS.escape(step.id) + " > " + (el.tagName === "SUMMARY" ? "summary" : ".log");
+  }
+
+  // swap replaces the page's content with a newer rendering of it.
+  function swap(next) {
+    var main = currentMain(), x = window.scrollX, y = window.scrollY;
+    var focused = main.contains(document.activeElement) && selectorFor(document.activeElement);
+    var logs = new Map();
+    main.querySelectorAll("details").forEach(function (d) {
+      var log = d.querySelector(".log");
+      logs.set(d.id, { open: d.open, top: log ? log.scrollTop : 0, follow: !log || atBottom(log) });
+    });
+
+    main.replaceWith(next);
+    next.querySelectorAll("details").forEach(function (d) {
+      var was = logs.get(d.id);
+      // Never close a log under someone reading it: a step that finishes would
+      // otherwise fold up because the server no longer opens it.
+      if (chosen.has(d.id)) d.open = chosen.get(d.id);
+      else if (was && was.open) d.open = true;
+      var log = d.querySelector(".log");
+      if (log && d.open) log.scrollTop = was && was.open && !was.follow ? was.top : log.scrollHeight;
+    });
+    var again = focused && next.querySelector(focused);
+    if (again) again.focus({ preventScroll: true });
+    window.scrollTo(x, y);
+    start();
+  }
+
+  function selecting() {
+    var s = window.getSelection();
+    return s && !s.isCollapsed && currentMain().contains(s.anchorNode);
+  }
+
+  var timer = 0, failures = 0, busy = false;
+
+  // schedule queues the next refresh when the server asked for one, backing off
+  // while it can't be reached.
+  function schedule() {
+    clearTimeout(timer);
+    var every = Number(currentMain().dataset.refresh) * 1000;
+    if (every) timer = setTimeout(refresh, Math.min(every * Math.pow(2, failures), 60000));
+  }
+
+  function refresh() {
+    // A hidden tab has no reader; visibilitychange picks it up again.
+    if (document.hidden || busy) return;
+    if (selecting()) return schedule();
+    clearTimeout(timer);
+    busy = true;
+    var abort = new AbortController();
+    var timeout = setTimeout(function () { abort.abort(); }, 15000);
+    fetch(location.href, { cache: "no-store", signal: abort.signal }).then(function (res) {
+      // The run was pruned, or the proxy wants a login: retrying won't help, and
+      // a real load shows the reader which it is.
+      if (res.status === 401 || res.status === 403 || res.status === 404) return location.reload();
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.text();
+    }).then(function (html) {
+      if (html === undefined) return;
+      var doc = new DOMParser().parseFromString(html, "text/html");
+      var next = doc.querySelector("main[data-now]");
+      var script = doc.querySelector("script[src]");
+      // Something else answered (a proxy's login page), or Janus was upgraded
+      // and this script is outdated. Only a real load can sort either out.
+      if (!next || !script || script.getAttribute("src") !== ownSource) return location.reload();
+      failures = 0;
+      document.title = doc.title;
+      if (selecting()) return schedule(); // a selection begun during the fetch
+      swap(document.adoptNode(next));
+    }).catch(function () {
+      failures++;
+      schedule();
+    }).finally(function () {
+      clearTimeout(timeout);
+      busy = false;
+      // Otherwise a page that lost its server shows "running" forever.
+      document.documentElement.classList.toggle("offline", failures > 1);
+    });
+  }
+
+  function start() {
+    serverNow = Number(currentMain().dataset.now);
+    anchor = performance.now();
+    tick();
+    schedule();
+  }
+
+  var ownSource = document.currentScript.getAttribute("src");
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && currentMain().dataset.refresh) refresh();
+  });
   setInterval(tick, 1000);
+  showEnds(document);
+  start();
 })();

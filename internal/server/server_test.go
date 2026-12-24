@@ -1110,16 +1110,27 @@ func TestIndexRefreshOnlyWhenActive(t *testing.T) {
 	if err := st.SaveRun(terminal); err != nil {
 		t.Fatal(err)
 	}
-	if body := getText(t, ts.URL+"/"); strings.Contains(body, `http-equiv="refresh"`) {
-		t.Error("all-terminal run list auto-refreshes, want static")
+	for _, path := range []string{"/", "/runs/t1"} {
+		if body := getText(t, ts.URL+path); strings.Contains(body, `http-equiv="refresh"`) || strings.Contains(body, "data-refresh") {
+			t.Errorf("%s auto-refreshes with nothing active, want static", path)
+		}
 	}
 	active := &model.Run{ID: "a1", Status: model.StatusPending, WorkflowName: "ci",
 		Event: model.Event{Kind: model.EventPush}, CreatedAt: time.Now()}
 	if err := st.SaveRun(active); err != nil {
 		t.Fatal(err)
 	}
-	if body := getText(t, ts.URL+"/"); !strings.Contains(body, `<meta http-equiv="refresh" content="5">`) {
-		t.Error("run list with a pending run misses the 5s auto-refresh")
+	// The script refreshes in place. The meta refresh is only for browsers without
+	// it: outside <noscript> it would reload the page under the script, losing the
+	// scroll position and open logs that the script exists to keep.
+	for path, every := range map[string]string{"/": "5", "/runs/a1": "2"} {
+		body := getText(t, ts.URL+path)
+		if !strings.Contains(body, `<noscript><meta http-equiv="refresh" content="`+every+`"></noscript>`) {
+			t.Errorf("%s with a pending run misses the %ss refresh for browsers without scripts", path, every)
+		}
+		if !strings.Contains(body, `data-refresh="`+every+`"`) {
+			t.Errorf("%s with a pending run does not ask the script to refresh every %ss", path, every)
+		}
 	}
 }
 

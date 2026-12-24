@@ -3,17 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  {{if .Refresh}}<meta http-equiv="refresh" content="2">{{end}}
-  <title>Janus — run {{shortID .Run.ID}}</title>
+  {{if .Refresh}}<noscript><meta http-equiv="refresh" content="2"></noscript>{{end}}
+  <title>{{.Run.Status}} — run {{shortID .Run.ID}} — Janus</title>
   {{template "assets"}}
 </head>
 <body>
   <header>
     <h1><a href="/">{{template "logo" "currentColor"}} Janus</a> / run <code>{{shortID .Run.ID}}</code></h1>
     <span class="muted">{{.Version}}</span>
+    {{template "offline"}}
   </header>
 
-  <main data-now="{{millis now}}">
+  <main data-now="{{millis now}}"{{if .Refresh}} data-refresh="2"{{end}}>
     <h2><span class="status status-{{.Run.Status}}">{{.Run.Status}}</span> {{trunc 200 (headline .Run.Event.Title .Run.WorkflowName (shortID .Run.ID))}}</h2>
     <p class="muted">
       {{with repoName .Run.Event.RepoURL}}<strong>{{trunc 200 .}}</strong> ·{{end}}
@@ -21,7 +22,6 @@
       {{.Run.Event.Kind}} on {{trunc 200 .Run.Event.Target}}{{if .Run.Event.SHA}} <code>{{shortID .Run.Event.SHA}}</code>{{end}} ·
       created {{reltime .Run.CreatedAt}} ·
       duration {{template "dur" .Run}}
-      {{if .Refresh}}· <em>auto-refreshing…</em>{{end}}
     </p>
     {{with reason .Run.Reason}}<p class="reason">{{.}}</p>{{end}}
 

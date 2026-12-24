@@ -122,7 +122,7 @@ janus run --repo https://gitlab.com/acme/app.git --sha <commit> --ref refs/heads
 | `POST /api/runs/{id}/cancel`      | Cancel a pending or running run (requires `--api-token`; it kills host processes). `202` = cancel delivered — best-effort and asynchronous, poll the run for the terminal `cancelled` state; `409` if the run already finished |
 | `GET /healthz`                    | Health + version |
 | `GET /runs/{id}/logs`             | The dashboard's full logs as plain text; `?job=&step=` for one step. Like the dashboard, **not** behind the API token |
-| `GET /` and `/runs/{id}`          | Read-only HTML dashboard: repository, commit title, status and failure reason, plus run/job/step durations (in-progress ones tick live); paginated run list (`?page=N`); auto-refreshes while runs are active (`/favicon.svg` serves the logo, `/static/` the stylesheet and script) |
+| `GET /` and `/runs/{id}`          | Read-only HTML dashboard: repository, commit title, status and failure reason, plus run/job/step durations (in-progress ones tick live); paginated run list (`?page=N`); updates in place while runs are active (`/favicon.svg` serves the logo, `/static/` the stylesheet and script) |
 
 ```sh
 # /api/trigger requires --api-token (it runs code on the host)

@@ -29,3 +29,5 @@ pre { background: #8881; padding: 1rem; overflow-x: auto; border-radius: 6px; wh
 .step summary { cursor: pointer; }
 .log { max-height: 70vh; overflow: auto; overflow-wrap: anywhere; }
 .lognote { font-size: .85em; margin: .3rem 0 .8rem; }
+.offline-note { display: none; color: #c62828; }
+.offline .offline-note { display: inline; }
