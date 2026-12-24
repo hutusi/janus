@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hutusi/janus/internal/model"
@@ -36,6 +37,30 @@ func checkRunID(id string) error {
 // is written via a temp file + rename so a reader never sees a partial file.
 type File struct {
 	root string
+
+	// summaries holds parsed summary.json files by run ID, so a listing re-reads
+	// only what changed. Entries are validated against the file on every use
+	// (see cachedSummary), never invalidated by the writers.
+	summariesMu sync.Mutex
+	summaries   map[string]cachedSummary
+}
+
+// cachedSummary is a parsed summary.json and the identity of the file it came
+// from. The file is only ever replaced by rename, so a changed summary is a
+// different file; size and mtime are compared too, for an edit made in place and
+// for a filesystem that hands a freed inode straight back.
+//
+// Checking the file instead of trusting the writers to invalidate means there is
+// no ordering between a write and a concurrent scan to get wrong, and a record
+// restored, edited or deleted by hand shows up as it always has.
+type cachedSummary struct {
+	file    fs.FileInfo
+	summary model.RunSummary
+}
+
+func (c cachedSummary) matches(file fs.FileInfo) bool {
+	return c.file != nil && os.SameFile(c.file, file) &&
+		c.file.Size() == file.Size() && c.file.ModTime().Equal(file.ModTime())
 }
 
 // NewFile creates a file-backed store rooted at dir, creating it if needed.
@@ -43,7 +68,7 @@ func NewFile(dir string) (*File, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "runs"), 0o700); err != nil {
 		return nil, err
 	}
-	return &File{root: dir}, nil
+	return &File{root: dir, summaries: make(map[string]cachedSummary)}, nil
 }
 
 func (f *File) runDir(id string) string { return filepath.Join(f.root, "runs", id) }
@@ -248,8 +273,24 @@ const maxSummaryFileBytes = 64 << 10
 // or unreadable (a legacy run, or a failed sidecar write), it falls back to
 // deriving the summary from run.json and rewrites the sidecar (self-healing,
 // backward-compatible).
+//
+// An unchanged sidecar is served from memory: finished runs never change, and
+// they are nearly all of a listing. The caller owns the returned summary.
 func (f *File) readSummary(id string) (*model.RunSummary, error) {
-	if data, tooBig, err := readCapped(filepath.Join(f.runDir(id), "summary.json"), maxSummaryFileBytes); err == nil && !tooBig {
+	path := filepath.Join(f.runDir(id), "summary.json")
+	// Taken before the read. If the file is replaced in between, the new content
+	// is stored under the old identity, and the next lookup simply reads it again.
+	file, statErr := os.Stat(path)
+	if statErr == nil {
+		f.summariesMu.Lock()
+		cached := f.summaries[id]
+		f.summariesMu.Unlock()
+		if cached.matches(file) {
+			s := cached.summary
+			return &s, nil
+		}
+	}
+	if data, tooBig, err := readCapped(path, maxSummaryFileBytes); err == nil && !tooBig {
 		var s model.RunSummary
 		if err := json.Unmarshal(data, &s); err == nil {
 			// The directory a record was found in IS its identity — runDir(id)
@@ -258,6 +299,11 @@ func (f *File) readSummary(id string) (*model.RunSummary, error) {
 			// Taking it from the file instead would hand a caller an id that
 			// does not resolve, and Prune builds a delete path out of this.
 			s.ID = id
+			if statErr == nil {
+				f.summariesMu.Lock()
+				f.summaries[id] = cachedSummary{file: file, summary: s}
+				f.summariesMu.Unlock()
+			}
 			return &s, nil
 		}
 	}
@@ -347,11 +393,30 @@ func (f *File) unreadableSummary(e os.DirEntry) *model.RunSummary {
 	}
 }
 
+// forgetSummariesExcept drops cached summaries of runs a scan no longer found, so
+// the cache is bounded by the runs on disk (and so by history_limit).
+func (f *File) forgetSummariesExcept(present []*model.RunSummary) {
+	f.summariesMu.Lock()
+	defer f.summariesMu.Unlock()
+	if len(f.summaries) <= len(present) {
+		return // already within the bound; skip building the set on every scan
+	}
+	keep := make(map[string]bool, len(present))
+	for _, s := range present {
+		keep[s.ID] = true
+	}
+	for id := range f.summaries {
+		if !keep[id] {
+			delete(f.summaries, id)
+		}
+	}
+}
+
 // allSummaries scans every run directory and returns compact summaries
 // newest-first, reading only the tiny summary.json sidecar per run (see
-// readSummary) — not the full run.json — so listing stays cheap in both memory
-// and disk/CPU regardless of record size. Retention (history_limit) bounds the
-// directory scan itself.
+// readSummary) — not the full run.json — and only when it changed since the last
+// scan, so listing stays cheap in both memory and disk/CPU regardless of record
+// size. Retention (history_limit) bounds the directory scan itself.
 func (f *File) allSummaries() ([]*model.RunSummary, error) {
 	entries, err := os.ReadDir(filepath.Join(f.root, "runs"))
 	if err != nil {
@@ -386,6 +451,7 @@ func (f *File) allSummaries() ([]*model.RunSummary, error) {
 		}
 		sums = append(sums, s)
 	}
+	f.forgetSummariesExcept(sums)
 	sort.SliceStable(sums, func(i, j int) bool {
 		return sums[i].CreatedAt.After(sums[j].CreatedAt)
 	})

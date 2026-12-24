@@ -131,6 +131,10 @@ trigger (webhook / manual API; the CLI has its own synchronous path)
   to a power cut is repaired by that same reconciliation, so paying a disk flush
   on every step transition would buy nothing. `summary.json` is never flushed at
   all: it is a listing cache that `readSummary` rebuilds from `run.json`.
+- **Listing re-reads only what changed.** The store keeps parsed summaries in
+  memory and checks each against its file's identity, size and mtime on every
+  scan. Writers never invalidate the cache, so no write can race a scan into
+  serving stale data, and records edited or deleted by hand are still noticed.
 - **Path filters fail open.** A `paths`/`paths-ignore` filter only ever skips
   work on a *successfully computed* changed-file set (`ChangedFiles.Known`).
   Every failure path — a new branch with no base, a base the server no longer
