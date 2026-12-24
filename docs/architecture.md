@@ -132,9 +132,11 @@ trigger (webhook / manual API; the CLI has its own synchronous path)
   what startup reconciliation reads back — an intermediate `running` state lost
   to a power cut is repaired by that same reconciliation, so paying a disk flush
   on every step transition would buy nothing. `summary.json` is never flushed at
-  all: it is a listing cache that `readSummary` rebuilds from `run.json`.
-- **Listing re-reads only what changed.** The store keeps parsed summaries in
-  memory and checks each against its file's identity, size and mtime on every
+  all: it is a listing cache that `readSummary` rebuilds from `run.json`. A reader
+  writes the rebuilt file only for a finished run; for one still going, its writer
+  may have just put a newer summary there.
+- **Listing re-reads only what changed.** The store keeps finished runs' parsed
+  summaries in memory and checks each against its file's identity, size and mtime on every
   scan. Writers never invalidate the cache, so no write can race a scan into
   serving stale data, and records edited or deleted by hand are still noticed.
 - **Path filters fail open.** A `paths`/`paths-ignore` filter only ever skips

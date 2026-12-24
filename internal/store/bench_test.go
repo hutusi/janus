@@ -24,9 +24,14 @@ func BenchmarkFileIndexPage(b *testing.B) {
 		run.Event = model.Event{Provider: "gitlab", Kind: model.EventPush, Branch: "main",
 			RepoURL: "https://gitlab.example.com/acme/app.git",
 			SHA:     "9b5f7c3a2e1d4b6a8c0f2e4d6b8a0c2e4f6a8b0c", Title: "Fix the login form"}
-		// Running, so the setup skips the fsync a terminal write pays for.
+		// Finished runs, as nearly all of a history is. Saved as running first, so
+		// the setup skips the fsync that saving a finished one pays for.
 		run.Status = model.StatusRunning
 		if err := st.SaveRun(run); err != nil {
+			b.Fatal(err)
+		}
+		run.Status = model.StatusSuccess
+		if err := writeSummary(st.runDir(run.ID), run.Summary()); err != nil {
 			b.Fatal(err)
 		}
 	}

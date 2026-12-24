@@ -38,8 +38,8 @@ func checkRunID(id string) error {
 type File struct {
 	root string
 
-	// summaries holds parsed summary.json files by run ID, so a listing re-reads
-	// only what changed. Entries are validated against the file on every use
+	// summaries holds finished runs' parsed summary.json files by run ID, so a
+	// listing re-reads only what changed. Entries are validated against the file on every use
 	// (see cachedSummary), never invalidated by the writers.
 	summariesMu sync.Mutex
 	summaries   map[string]cachedSummary
@@ -53,6 +53,10 @@ type File struct {
 // Checking the file instead of trusting the writers to invalidate means there is
 // no ordering between a write and a concurrent scan to get wrong, and a record
 // restored, edited or deleted by hand shows up as it always has.
+//
+// Only finished runs are cached. Two changes within one tick of the filesystem's
+// clock can bring back the same inode with the same size and mtime, which is no
+// theory for a run that is still changing; it is for one that isn't.
 type cachedSummary struct {
 	file    fs.FileInfo
 	summary model.RunSummary
@@ -271,8 +275,8 @@ const maxSummaryFileBytes = 64 << 10
 // readSummary returns a run's compact summary. It reads the tiny summary.json
 // sidecar so listing never parses the full run.json. If the sidecar is missing
 // or unreadable (a legacy run, or a failed sidecar write), it falls back to
-// deriving the summary from run.json and rewrites the sidecar (self-healing,
-// backward-compatible).
+// deriving the summary from run.json and, for a finished run, rewrites the sidecar
+// (self-healing, backward-compatible).
 //
 // An unchanged sidecar is served from memory: finished runs never change, and
 // they are nearly all of a listing. The caller owns the returned summary.
@@ -299,7 +303,7 @@ func (f *File) readSummary(id string) (*model.RunSummary, error) {
 			// Taking it from the file instead would hand a caller an id that
 			// does not resolve, and Prune builds a delete path out of this.
 			s.ID = id
-			if statErr == nil {
+			if statErr == nil && s.Status.Terminal() {
 				f.summariesMu.Lock()
 				f.summaries[id] = cachedSummary{file: file, summary: s}
 				f.summariesMu.Unlock()
@@ -314,7 +318,13 @@ func (f *File) readSummary(id string) (*model.RunSummary, error) {
 	}
 	s := run.Summary()
 	s.ID = id
-	_ = writeSummary(f.runDir(id), s)
+	// Only a finished run's: its record no longer changes, so this can't be older
+	// than what is there. For a run still going, its writer may have put a newer
+	// summary in place since GetRun above, and overwriting that with this one would
+	// list the run as unfinished for good. The writer's next update repairs it.
+	if s.Status.Terminal() {
+		_ = writeSummary(f.runDir(id), s)
+	}
 	return s, nil
 }
 
