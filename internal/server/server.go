@@ -92,6 +92,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /runs/{id}", s.handleRunPage)
 	s.mux.HandleFunc("GET /favicon.svg", s.handleFavicon)
+	s.mux.HandleFunc("GET /static/", s.handleStatic)
 }
 
 // bearerOK reports whether the request carries the configured API token.
@@ -133,7 +134,7 @@ func (s *Server) requireToken(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // Handler returns the HTTP handler for the server.
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler { return securityHeaders(s.mux) }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

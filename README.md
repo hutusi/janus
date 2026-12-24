@@ -121,7 +121,7 @@ janus run --repo https://gitlab.com/acme/app.git --sha <commit> --ref refs/heads
 | `GET /api/runs/{id}/logs`         | Combined logs; `?job=&step=` for one step; `?follow=1` to stream (bounded: 32 concurrent followers, 15 min per stream, 30 s per write — a saturated server answers `503` + `Retry-After`, and a stream that hits a limit ends with a marker or is dropped; reconnect to continue) |
 | `POST /api/runs/{id}/cancel`      | Cancel a pending or running run (requires `--api-token`; it kills host processes). `202` = cancel delivered — best-effort and asynchronous, poll the run for the terminal `cancelled` state; `409` if the run already finished |
 | `GET /healthz`                    | Health + version |
-| `GET /` and `/runs/{id}`          | Read-only HTML dashboard: statuses plus run/job/step durations (in-progress ones tick live); paginated run list (`?page=N`); auto-refreshes while runs are active (`/favicon.svg` serves the logo) |
+| `GET /` and `/runs/{id}`          | Read-only HTML dashboard: statuses plus run/job/step durations (in-progress ones tick live); paginated run list (`?page=N`); auto-refreshes while runs are active (`/favicon.svg` serves the logo, `/static/` the stylesheet and script) |
 
 ```sh
 # /api/trigger requires --api-token (it runs code on the host)

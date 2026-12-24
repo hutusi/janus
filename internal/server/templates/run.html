@@ -4,9 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {{if .Refresh}}<meta http-equiv="refresh" content="2">{{end}}
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <title>Janus — run {{shortID .Run.ID}}</title>
-  {{template "style"}}
+  {{template "assets"}}
 </head>
 <body>
   <header>
@@ -15,7 +14,7 @@
     <span class="muted">{{.Version}}</span>
   </header>
 
-  <main>
+  <main data-now="{{millis now}}">
     <p class="muted">
       workflow <strong>{{trunc 200 .Run.WorkflowName}}</strong> ·
       {{.Run.Event.Kind}} on {{trunc 200 .Run.Event.Target}}{{if .Run.Event.SHA}} <code>{{shortID .Run.Event.SHA}}</code>{{end}} ·
@@ -45,6 +44,5 @@
     <h2>Logs</h2>
     <pre>{{.Logs}}</pre>
   </main>
-  {{template "elapsedscript"}}
 </body>
 </html>{{end}}

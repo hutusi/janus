@@ -821,8 +821,11 @@ func TestDashboardDurations(t *testing.T) {
 		t.Errorf("running run page has %d ticking spans (run/job/step), want 3", got)
 	}
 	for _, page := range []string{list, donePage, livePage} {
-		if !strings.Contains(page, "setInterval") {
-			t.Error("dashboard page misses the elapsed ticker script")
+		if !strings.Contains(page, `<script src="`+assetURLs["app.js"]+`" defer>`) {
+			t.Error("dashboard page misses the script that ticks durations")
+		}
+		if !strings.Contains(page, `<main data-now="`) {
+			t.Error("dashboard page misses the render time the ticker is anchored to")
 		}
 	}
 }

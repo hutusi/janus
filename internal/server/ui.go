@@ -59,7 +59,7 @@ var templateFuncs = template.FuncMap{
 	},
 	// duration renders the elapsed time between start and end: "—" when never
 	// started, a snapshot against the render time while still running (the
-	// inline ticker takes over client-side), and the final value once finished.
+	// ticker in static/app.js takes over client-side), and the final value once finished.
 	"duration": func(start, end time.Time) string {
 		if start.IsZero() {
 			return "—"
@@ -69,18 +69,18 @@ var templateFuncs = template.FuncMap{
 		}
 		return formatDuration(end.Sub(start))
 	},
-	// millis emits a timestamp for machine consumption (data attributes, the
-	// inline script) as epoch milliseconds: full sub-second precision — a
+	// millis emits a timestamp for machine consumption (data attributes that
+	// static/app.js reads) as epoch milliseconds: full sub-second precision — a
 	// whole-second format would wobble the ticker by ±1s on every re-anchor —
 	// digits only (escape-neutral), and nothing for the client to parse.
 	"millis": func(t time.Time) int64 { return t.UnixMilli() },
 	"now":    time.Now,
+	"asset":  assetURL,
 }
 
 // formatDuration renders d GitHub-Actions style: "12s", "1m 23s", "2h 5m 3s".
-// Whole seconds (floor); negative clamps to "0s". The inline ticker in
-// templates/list.html ({{define "elapsedscript"}}) mirrors this format —
-// keep the two in sync or the text flickers on the auto-refresh reloads.
+// Whole seconds (floor); negative clamps to "0s". The ticker in static/app.js
+// mirrors this format — keep the two in sync or the text flickers on refresh.
 func formatDuration(d time.Duration) string {
 	if d < 0 {
 		d = 0

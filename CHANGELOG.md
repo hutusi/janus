@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Dashboard pages carry browser protections** — every response now sets a Content-Security-Policy that allows only what Janus itself serves (no inline script or style, no framing), `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`. The dashboard shows text that anyone who can push controls, such as branch names, commit titles and log output. It was already escaped; this is the second line of defence. The stylesheet and script moved from every page into files under `/static/`, whose URLs contain a content hash, so browsers cache them for good and still pick up a new version right after an upgrade. ⚠️ A page that embeds the dashboard in a frame will stop working, and a reverse proxy that forwards only selected paths needs `/static/` added.
+
 - **The dashboard's run list loads about six times faster with a full history** — each load opened and parsed every run's `summary.json` twice, once to list and once to count: 2,000 reads at the default `history_limit` of 1000, every five seconds for each tab open on an active run. Pruning scanned them all again after every run. Parsed summaries are now kept in memory and re-read only when their file changes. The store's share of a page load drops from about 50 ms to 8 ms in `BenchmarkFileIndexPage` (1000 runs, Apple Silicon laptop); a slower disk should gain more. Nothing to configure, and runs edited, restored or deleted by hand under `data_dir` still show up on the next load.
 
 ### Fixed
