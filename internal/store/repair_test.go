@@ -81,3 +81,32 @@ func TestFileCachesOnlyFinishedSummaries(t *testing.T) {
 		t.Error("the summary of a finished run was not cached")
 	}
 }
+
+// A damaged record must cost its own details, not the daemon: listing runs at
+// startup too, so a panic here keeps Janus from starting at all.
+func TestFileRunWithNullEntries(t *testing.T) {
+	st, err := NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRun(sampleRun("r1", time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	const record = `{"id":"r1","status":"failed","jobs":[null,{"name":"build","status":"failed","steps":[null,{"index":1,"status":"failed"}]}]}`
+	if err := os.WriteFile(filepath.Join(st.runDir("r1"), "run.json"), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(st.runDir("r1"), "summary.json")); err != nil {
+		t.Fatal(err)
+	}
+	if got := listed(t, st)["r1"]; got == nil || got.Reason != "failed jobs: build" {
+		t.Errorf("listed %+v, want the job that can be read", got)
+	}
+	run, err := st.GetRun("r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Jobs) != 1 || run.Jobs[0].Name != "build" || len(run.Jobs[0].Steps) != 1 || run.Jobs[0].Steps[0].Index != 1 {
+		t.Errorf("run = %+v, want the null job and step dropped", run)
+	}
+}

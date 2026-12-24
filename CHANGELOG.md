@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A finished run can no longer get stuck as "pending" in the run list** — when a run's `summary.json` was missing, listing runs rebuilt it from `run.json`. If that happened while the run was changing state, the rebuilt file could replace a newer one, and the list kept the old status for good (the run's own page was right). Only finished runs' summaries are rebuilt now.
 
+- **A damaged run record can't stop Janus from starting** — a `run.json` with a `null` job or step crashed the daemon when it was read, which could be at startup. Such entries are now skipped and the rest of the run is shown.
+
 - **Terminal colour codes no longer clutter logs on the run page** — tools that force colour left `[32m` and the like all over the output. The page strips escape sequences; the full log and the API still return exactly what the step wrote.
 
 - **Full-log links on the run page work when an API token is set** — a shortened log pointed at `/api/runs/{id}/logs`, which wants a bearer token that a browser doesn't send, so it answered `401`. The dashboard now has its own `GET /runs/{id}/logs` (`?job=&step=` for one step). ⚠️ **It is as open as the pages are.** The dashboard has always shown the last 64 KB of each log to anyone who can reach it, and now links to all of it. If your proxy doesn't ask for a login, see [Protect the dashboard](docs/deployment.md#protect-the-dashboard).

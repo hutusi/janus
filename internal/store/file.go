@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -247,6 +248,14 @@ func (f *File) GetRun(id string) (*model.Run, error) {
 	// checkRunID above has already vetted id, so this also guarantees every
 	// caller gets an id that is safe to build a path from.
 	run.ID = id
+	// A damaged or hand-edited record can hold null jobs or steps. Everything that
+	// walks a run assumes there are none, startup reconciliation included, where a
+	// panic would keep the daemon from starting. The rest of the record is still
+	// worth showing, so drop them instead of rejecting it.
+	run.Jobs = slices.DeleteFunc(run.Jobs, func(jr *model.JobRun) bool { return jr == nil })
+	for _, jr := range run.Jobs {
+		jr.Steps = slices.DeleteFunc(jr.Steps, func(sr *model.StepRun) bool { return sr == nil })
+	}
 	return &run, nil
 }
 
