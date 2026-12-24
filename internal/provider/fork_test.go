@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -87,6 +88,10 @@ func TestMergeRequestForkBoundary(t *testing.T) {
 			cases = headBase
 		}
 		for _, tc := range cases {
+			if provider == "gitee" { // where full_name is not an identity, see below
+				tc.source = strings.ReplaceAll(tc.source, "full_name", "path_with_namespace")
+				tc.target = strings.ReplaceAll(tc.target, "full_name", "path_with_namespace")
+			}
 			t.Run(provider+"/"+tc.name, func(t *testing.T) {
 				err := mrFrom(t, provider, tc.source, tc.target)
 				if tc.fork && !errors.Is(err, ErrForkRequest) {
@@ -103,10 +108,14 @@ func TestMergeRequestForkBoundary(t *testing.T) {
 // Gitee builds full_name from display names, so two repositories can share one;
 // path_with_namespace is what tells them apart.
 func TestGiteeForkWithTheSameDisplayName(t *testing.T) {
-	err := mrFrom(t, "gitee",
-		`, "full_name": "Team/App", "path_with_namespace": "mallory/app"`,
-		`, "full_name": "Team/App", "path_with_namespace": "acme/app"`)
-	if !errors.Is(err, ErrForkRequest) {
-		t.Errorf("err = %v, want ErrForkRequest", err)
+	for name, repos := range map[string][2]string{
+		"paths differ": {`, "full_name": "Team/App", "path_with_namespace": "mallory/app"`,
+			`, "full_name": "Team/App", "path_with_namespace": "acme/app"`},
+		// Nothing but the display name: that they match proves nothing.
+		"no ids or paths": {`, "full_name": "Team/App"`, `, "full_name": "Team/App"`},
+	} {
+		if err := mrFrom(t, "gitee", repos[0], repos[1]); !errors.Is(err, ErrForkRequest) {
+			t.Errorf("%s: err = %v, want ErrForkRequest", name, err)
+		}
 	}
 }

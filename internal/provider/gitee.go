@@ -110,16 +110,6 @@ func (r giteeRepo) slug() string {
 	return r.PathWithNS
 }
 
-// path is the repository's identity for comparing two of them. Unlike slug it
-// prefers path_with_namespace: Gitee's full_name is built from display names
-// (its docs show "开源中国/Gitee" for oschina/gitee), which need not be unique.
-func (r giteeRepo) path() string {
-	if r.PathWithNS != "" {
-		return r.PathWithNS
-	}
-	return r.FullName
-}
-
 // repoURL picks the configured clone URL, trying the GitHub-style key then the
 // GitLab-style one. A missing value is an error rather than a fall back to the
 // other transport, matching the other providers.
@@ -219,8 +209,11 @@ func (g Gitee) parseGiteeMR(body []byte) (*model.Event, error) {
 	default:
 		return nil, ErrIgnoredEvent // merge, close, approved, tested, ...
 	}
+	// Identified by path_with_namespace, never full_name: Gitee builds the latter
+	// from display names (its docs show "开源中国/Gitee" for oschina/gitee), so a
+	// fork can carry the same one as its target.
 	head, base := m.PullRequest.Head.Repo, m.PullRequest.Base.Repo
-	if err := sameProject(projectID{head.ID, head.path()}, projectID{base.ID, base.path()}); err != nil {
+	if err := sameProject(projectID{head.ID, head.PathWithNS}, projectID{base.ID, base.PathWithNS}); err != nil {
 		return nil, fmt.Errorf("gitee: %w", err)
 	}
 	repo, err := g.repoURL(head)
