@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"embed"
 	"fmt"
 	"html/template"
@@ -40,22 +41,24 @@ var templateFuncs = template.FuncMap{
 		}
 		return t.Format("2006-01-02 15:04:05")
 	},
+	"repoName": model.RepoName,
+	// headline names a run by what a person would call it: its commit or merge
+	// request title, else its workflow. A run that failed before its pipeline was
+	// parsed, triggered without a title, has only its ID.
+	"headline": func(title, workflow, id string) string {
+		return cmp.Or(strings.TrimSpace(title), workflow, "run "+id)
+	},
+	// reason prepares a run's reason for a page. Records written before reasons
+	// were redacted on the way in are still on disk, and these pages are
+	// unauthenticated.
+	"reason": func(s string) string { return truncate(1000, model.RedactURL(s)) },
 	// trunc bounds a metadata string rendered in the dashboard (command, job
 	// or workflow name, branch) so a large value stored on an old run — or one
 	// that predates the ingestion caps — can't bloat the page.
-	"trunc": func(n int, s string) string {
-		if len(s) > n {
-			return s[:n] + "…"
-		}
-		return s
-	},
+	"trunc": truncate,
 	// needs renders a job's needs list, bounded like trunc.
 	"needs": func(n []string) string {
-		s := strings.Join(n, ", ")
-		if len(s) > 200 {
-			return s[:200] + "…"
-		}
-		return s
+		return truncate(200, strings.Join(n, ", "))
 	},
 	// duration renders the elapsed time between start and end: "—" when never
 	// started, a snapshot against the render time while still running (the
@@ -76,6 +79,14 @@ var templateFuncs = template.FuncMap{
 	"millis": func(t time.Time) int64 { return t.UnixMilli() },
 	"now":    time.Now,
 	"asset":  assetURL,
+}
+
+// truncate bounds s to n bytes on a character boundary, marking the cut.
+func truncate(n int, s string) string {
+	if t := model.Truncate(s, n); t != s {
+		return t + "…"
+	}
+	return s
 }
 
 // formatDuration renders d GitHub-Actions style: "12s", "1m 23s", "2h 5m 3s".

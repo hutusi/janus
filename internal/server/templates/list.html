@@ -19,16 +19,19 @@
     {{else}}
     <table>
       <thead>
-        <tr><th>Run</th><th>Workflow</th><th>Status</th><th>Event</th><th>Ref</th><th>Created</th><th>Duration</th></tr>
+        <tr><th>Status</th><th>Run</th><th>Ref</th><th>Event</th><th>Created</th><th>Duration</th></tr>
       </thead>
       <tbody>
         {{range .Runs}}
         <tr>
-          <td><a href="/runs/{{.ID}}"><code>{{shortID .ID}}</code></a></td>
-          <td>{{trunc 200 .WorkflowName}}</td>
           <td><span class="status status-{{.Status}}">{{.Status}}</span></td>
-          <td>{{.Event.Kind}}</td>
+          <td>
+            <a class="title" href="/runs/{{.ID}}">{{trunc 200 (headline .Event.Title .WorkflowName (shortID .ID))}}</a>
+            <div class="sub muted">{{with repoName .Event.RepoURL}}{{trunc 200 .}} · {{end}}{{with .WorkflowName}}{{trunc 200 .}} · {{end}}<code>{{shortID .ID}}</code></div>
+            {{with reason .Reason}}<div class="reason">{{.}}</div>{{end}}
+          </td>
           <td>{{trunc 200 .Event.Target}}{{if .Event.SHA}} <code class="muted">{{shortID .Event.SHA}}</code>{{end}}</td>
+          <td>{{.Event.Kind}}</td>
           <td class="muted">{{reltime .CreatedAt}}</td>
           <td class="muted">{{template "dur" .}}</td>
         </tr>

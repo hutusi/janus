@@ -10,19 +10,20 @@
 <body>
   <header>
     <h1><a href="/">{{template "logo" "currentColor"}} Janus</a> / run <code>{{shortID .Run.ID}}</code></h1>
-    <span class="status status-{{.Run.Status}}">{{.Run.Status}}</span>
     <span class="muted">{{.Version}}</span>
   </header>
 
   <main data-now="{{millis now}}">
+    <h2><span class="status status-{{.Run.Status}}">{{.Run.Status}}</span> {{trunc 200 (headline .Run.Event.Title .Run.WorkflowName (shortID .Run.ID))}}</h2>
     <p class="muted">
-      workflow <strong>{{trunc 200 .Run.WorkflowName}}</strong> ·
+      {{with repoName .Run.Event.RepoURL}}<strong>{{trunc 200 .}}</strong> ·{{end}}
+      {{with .Run.WorkflowName}}{{trunc 200 .}} ·{{end}}
       {{.Run.Event.Kind}} on {{trunc 200 .Run.Event.Target}}{{if .Run.Event.SHA}} <code>{{shortID .Run.Event.SHA}}</code>{{end}} ·
       created {{reltime .Run.CreatedAt}} ·
       duration {{template "dur" .Run}}
       {{if .Refresh}}· <em>auto-refreshing…</em>{{end}}
     </p>
-    {{if .Run.Reason}}<p class="muted">reason: {{trunc 1000 .Run.Reason}}</p>{{end}}
+    {{with reason .Run.Reason}}<p class="reason">{{.}}</p>{{end}}
 
     <div class="jobs">
       {{range .Run.Jobs}}

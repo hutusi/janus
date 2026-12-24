@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -419,7 +418,7 @@ func (n *Notifier) buildPayload(run *model.Run) payload {
 		RunID:       run.ID,
 		Workflow:    run.WorkflowName,
 		Status:      string(run.Status),
-		Reason:      model.RedactURL(run.Reason), // defense-in-depth: the runner already redacts, but this is an external egress
+		Reason:      model.RedactURL(run.Outcome()), // defense-in-depth: the runner already redacts, but this is an external egress
 		Provider:    run.Event.Provider,
 		Event:       string(run.Event.Kind),
 		RepoURL:     model.RedactURL(run.Event.RepoURL), // may embed credentials
@@ -433,20 +432,11 @@ func (n *Notifier) buildPayload(run *model.Run) payload {
 		JobsTotal:   len(run.Jobs),
 		Jobs:        make([]job, 0, len(run.Jobs)),
 	}
-	var failed []string
 	for _, jr := range run.Jobs {
 		if jr.Status == model.StatusFailed {
 			p.JobsFailed++
-			failed = append(failed, jr.Name)
 		}
 		p.Jobs = append(p.Jobs, job{Name: jr.Name, Status: string(jr.Status)})
-	}
-	// A run that failed on its own merits carries no engine Reason (only
-	// pre-execution/cancellation/all-skipped outcomes set one), so surface which
-	// jobs failed — the notification's headline field is then always meaningful.
-	// A Reason set upstream is preserved.
-	if p.Reason == "" && run.Status == model.StatusFailed && len(failed) > 0 {
-		p.Reason = "failed jobs: " + strings.Join(failed, ", ")
 	}
 	// Duration is only meaningful once execution began; pre-execution terminals
 	// (checkout/parse/no-match failures) have a zero StartedAt, so omit it there

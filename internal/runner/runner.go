@@ -1022,9 +1022,7 @@ func (r *Runner) finishRun(run *model.Run, status model.Status, reason string) b
 	// length cap so a truncation can't strand a partial credential. A no-op on
 	// non-URL reasons.
 	reason = model.RedactURL(reason)
-	if len(reason) > maxReasonLen {
-		reason = reason[:maxReasonLen]
-	}
+	reason = model.Truncate(reason, maxReasonLen)
 	run.Status = status
 	run.Reason = reason
 	run.FinishedAt = time.Now()

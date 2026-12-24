@@ -20,6 +20,9 @@ pre { background: #8881; padding: 1rem; overflow-x: auto; border-radius: 6px; wh
 .pager { margin-top: 1rem; }
 .pager a, .pager strong { padding: .1rem .45rem; }
 .pager strong { background: #8882; border-radius: 3px; }
+.title { font-weight: 600; }
+.sub { font-size: .85em; margin-top: .15rem; }
+.reason { font-size: .85em; margin-top: .25rem; border-left: 3px solid #8886; padding-left: .5rem; overflow-wrap: anywhere; }
 .jobs { margin: 1rem 0; }
 .job { margin: .4rem 0; }
 .steps { margin: .2rem 0 .6rem 1.2rem; }

@@ -1,8 +1,12 @@
 package server
 
 import (
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/hutusi/janus/internal/model"
+	"github.com/hutusi/janus/internal/store"
 )
 
 func TestFormatDuration(t *testing.T) {
@@ -58,5 +62,58 @@ func TestMillisFunc(t *testing.T) {
 	got := fn(in)
 	if got != in.UnixMilli() || got%1000 != 900 {
 		t.Errorf("millis = %d, want %d with the 900ms fraction intact", got, in.UnixMilli())
+	}
+}
+
+// The dashboard has to answer "which repository, which change, and why did it
+// stop" without opening the run, above all for a run that failed at checkout,
+// which has no workflow name and no jobs to look at.
+func TestDashboardSaysWhatRan(t *testing.T) {
+	st := store.NewMemory()
+	ts := newTestServerStore(t, st)
+	now := time.Now()
+	for _, run := range []*model.Run{
+		{ID: "checkout", Status: model.StatusFailed, CreatedAt: now, FinishedAt: now,
+			Event: model.Event{Kind: model.EventPush, Branch: "main", Title: "Fix <login>",
+				RepoURL: "https://bot:s3cret@gitlab.example.com/acme/shop.git"},
+			// As stored by a version that did not redact reasons yet.
+			Reason: "checkout: fatal: https://bot:s3cret@gitlab.example.com/acme/shop.git not found"},
+		{ID: "jobfail", Status: model.StatusFailed, WorkflowName: "nightly", CreatedAt: now.Add(-time.Minute), FinishedAt: now,
+			Event: model.Event{Kind: model.EventManual, RepoURL: "git@github.com:acme/api.git"},
+			Jobs:  []*model.JobRun{{Name: "integration", Status: model.StatusFailed}}},
+	} {
+		if err := st.SaveRun(run); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	list := getText(t, ts.URL+"/")
+	for _, want := range []string{
+		`href="/runs/checkout">Fix &lt;login&gt;</a>`, "acme/shop", "https://gitlab.example.com/acme/shop.git not found",
+		`href="/runs/jobfail">nightly</a>`, "acme/api", "failed jobs: integration",
+	} {
+		if !strings.Contains(list, want) {
+			t.Errorf("run list misses %q", want)
+		}
+	}
+	page := getText(t, ts.URL+"/runs/checkout")
+	for _, want := range []string{"Fix &lt;login&gt;", "acme/shop", "https://gitlab.example.com/acme/shop.git not found"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("run page misses %q", want)
+		}
+	}
+	for name, body := range map[string]string{"run list": list, "run page": page} {
+		if strings.Contains(body, "s3cret") {
+			t.Errorf("%s leaks the clone URL's password", name)
+		}
+	}
+}
+
+func TestTruncateKeepsCharactersWhole(t *testing.T) {
+	if got := truncate(7, "修复登录"); got != "修复…" {
+		t.Errorf("truncate = %q, want 修复…", got)
+	}
+	if got := truncate(12, "修复登录"); got != "修复登录" {
+		t.Errorf("truncate = %q, want it untouched", got)
 	}
 }
