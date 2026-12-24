@@ -106,6 +106,11 @@ func (e *Engine) executeJob(ctx context.Context, rs *runState, job *model.Job, j
 	return final
 }
 
+// stepWaitDelay bounds how long a step may take to close its output once its
+// command has exited or been killed. A var, not a const, only so tests can shrink
+// it. The workspace's git commands use the same bound (gitWaitDelay).
+var stepWaitDelay = 2 * time.Second
+
 // runStep runs a single step as a host process, streaming combined stdout+stderr
 // to the store (and the optional tee). Besides the step's status it returns the
 // process group of anything the step left running, or 0; the caller must end it.
@@ -160,7 +165,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 	// Kill the step's whole process group on cancel/timeout; WaitDelay bounds
 	// how long Wait blocks draining output if a child still holds the pipe.
 	setProcessGroup(cmd)
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = stepWaitDelay
 
 	runErr := cmd.Run()
 	lingering := lingeringGroup(cmd)
@@ -169,7 +174,18 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 		_, _ = fmt.Fprintf(w, "\njanus: step timed out after %s\n", e.stepTimeout)
 	}
 	var ee *exec.ExitError
-	if runErr != nil && !errors.As(runErr, &ee) && ctx.Err() == nil && !timedOut {
+	switch {
+	case runErr == nil || errors.As(runErr, &ee) || ctx.Err() != nil || timedOut:
+		// Succeeded, exited non-zero, or was stopped: the log speaks for itself.
+	case errors.Is(runErr, exec.ErrWaitDelay):
+		// The shell exited 0 but something it started still holds the output pipe.
+		// This stays a failure — output after this point would be lost, so the log
+		// cannot be called complete — but Go's own error names WaitDelay, which
+		// tells a pipeline author nothing about what to change.
+		_, _ = fmt.Fprintf(w, "\njanus: the step's command finished, but a background process it started "+
+			"still held its output open after %s, so the step failed; redirect that process's output, "+
+			"e.g. `command >file 2>&1 &`\n", stepWaitDelay)
+	default:
 		// The process never ran (missing working directory, absent shell
 		// binary) — without this line the step log would be empty and the
 		// only evidence a bare exit -1. Go blames the shell binary

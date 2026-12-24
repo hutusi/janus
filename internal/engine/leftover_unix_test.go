@@ -82,6 +82,46 @@ jobs:
 	}
 }
 
+// A background process that keeps the step's output open fails the step, because
+// Janus cannot know the log is complete. That used to be reported only as
+// "exec: WaitDelay expired before I/O complete", which names a Go internal and
+// not the pipeline's mistake.
+func TestStepHeldOpenByBackgroundProcessExplainsItself(t *testing.T) {
+	old := stepWaitDelay
+	stepWaitDelay = 200 * time.Millisecond
+	t.Cleanup(func() { stepWaitDelay = old })
+
+	wf := mustParse(t, `
+name: ci
+on: { push: {} }
+jobs:
+  build:
+    steps:
+      - run: echo $$ > step.pid; echo before; sleep 300 &
+`)
+	dir := t.TempDir()
+	st := store.NewMemory()
+	run, _ := New(st).Run(context.Background(), wf, model.Event{Kind: model.EventManual}, dir)
+	pgid := pidFrom(t, dir, "step.pid")
+	t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+
+	if run.Status != model.StatusFailed {
+		t.Errorf("run status = %s, want failed", run.Status)
+	}
+	log := readStepLog(t, st, run.ID, "build", 0)
+	for _, want := range []string{"before\n", "background process", ">file 2>&1 &"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("step log misses %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "WaitDelay") {
+		t.Errorf("step log leaks the Go error:\n%s", log)
+	}
+	if !waitGone(-pgid) {
+		t.Error("the background process outlived the failed job")
+	}
+}
+
 // Jobs run in parallel, so one finishing must not touch what another is using.
 func TestJobEndLeavesOtherJobsProcessesAlone(t *testing.T) {
 	wf := mustParse(t, `

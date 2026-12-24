@@ -389,7 +389,9 @@ These produce a clear validation error rather than running:
   must outlive the job, such as a deployed service, hand it to a service manager,
   or give it its own session (`setsid ./server >server.log 2>&1 &` on Linux):
   Janus tracks a step's process group, which a new session leaves. On Windows
-  background processes are not cleaned up.
+  background processes are not cleaned up. Always redirect a background process's
+  output: one that keeps the step's own output open fails the step 2 seconds after
+  its command exits, because Janus can't tell whether the log is complete.
 - On the first job failure the run is **fail-fast**: in-flight processes are
   cancelled and not-yet-started jobs are marked skipped. The run itself is
   `failed` — the run-level `cancelled` status means external interruption:
