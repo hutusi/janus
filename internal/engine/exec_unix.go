@@ -3,43 +3,50 @@
 package engine
 
 import (
-	"errors"
+	"fmt"
 	"os/exec"
 	"syscall"
 )
 
-// setProcessGroup puts the step's shell in its own process group and, on
-// cancellation, kills the whole group. Without this, `exec.CommandContext`
-// signals only the direct child (/bin/sh); grandchildren spawned by the step
-// (e.g. `sleep` behind `npm test`) would be orphaned and keep running.
-func setProcessGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return killGroup(cmd.Process.Pid)
+// processGroup is the process group one step runs in. Killing it reaches
+// everything the step started that did not deliberately leave the group.
+//
+// Its leader is not the step's shell but an anchor: a process that exits at once
+// and is not reaped until end is called. A process group's id is its leader's pid,
+// and the kernel reuses neither while that process is unreaped, so for as long as
+// Janus holds the group its id cannot come to mean anything else. With the shell
+// as leader the id would be free again as soon as the shell was reaped and its
+// last background process exited, and killing it at the end of the job could hit
+// whichever process group had been given the number since.
+type processGroup struct{ anchor *exec.Cmd }
+
+func newProcessGroup() (*processGroup, error) {
+	anchor := exec.Command("/bin/sh", "-c", ":")
+	anchor.Env = []string{} // it needs none of the daemon's
+	anchor.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := anchor.Start(); err != nil {
+		return nil, fmt.Errorf("creating the step's process group: %w", err)
 	}
+	return &processGroup{anchor: anchor}, nil
 }
 
-// killGroup kills every process in pgid. A negative PID targets the whole group,
-// whose id is the pid of the shell that led it (see setProcessGroup).
-func killGroup(pgid int) error { return syscall.Kill(-pgid, syscall.SIGKILL) }
+// adopt makes cmd, which must not have started, run in the group, and has
+// cancelling its context kill the whole group instead of only cmd. Otherwise a
+// child process (a sleep the shell forked, say) would survive and hold the output
+// pipe open, stalling Wait.
+func (g *processGroup) adopt(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: g.anchor.Process.Pid}
+	cmd.Cancel = g.kill
+}
 
-// lingeringGroup returns cmd's process group when something the finished command
-// started is still running in it, or 0 when nothing is.
-//
-// Call it right after the command is reaped, and only ever kill a group it
-// returned. The kernel keeps a group's id reserved while the group has members,
-// but an empty group's id is free to be reused — by another job's step, say —
-// so remembering every pid and killing them all later could hit a stranger.
-func lingeringGroup(cmd *exec.Cmd) int {
-	if cmd.Process == nil {
-		return 0 // never started
-	}
-	pgid := cmd.Process.Pid
-	if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
-		return 0
-	}
-	return pgid
+// kill kills every process in the group. A negative PID addresses a group.
+func (g *processGroup) kill() error {
+	return syscall.Kill(-g.anchor.Process.Pid, syscall.SIGKILL)
+}
+
+// end kills whatever is left in the group and releases its id. The group must not
+// be used afterwards.
+func (g *processGroup) end() {
+	_ = g.kill() // fails when only the anchor is left, which is the usual case
+	_ = g.anchor.Wait()
 }

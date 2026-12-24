@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -97,12 +98,12 @@ on: { push: {} }
 jobs:
   build:
     steps:
-      - run: echo $$ > step.pid; echo before; sleep 300 &
+      - run: ps -o pgid= -p $$ > step.pgid; echo before; sleep 300 &
 `)
 	dir := t.TempDir()
 	st := store.NewMemory()
 	run, _ := New(st).Run(context.Background(), wf, model.Event{Kind: model.EventManual}, dir)
-	pgid := pidFrom(t, dir, "step.pid")
+	pgid := pidFrom(t, dir, "step.pgid")
 	t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
 
 	if run.Status != model.StatusFailed {
@@ -119,6 +120,40 @@ jobs:
 	}
 	if !waitGone(-pgid) {
 		t.Error("the background process outlived the failed job")
+	}
+}
+
+// Janus kills a step's process group long after the step ended. The group's id
+// must stay reserved all that time, even once nothing is left running in it:
+// a freed id can be given to an unrelated group, which would be killed instead.
+func TestProcessGroupIDIsReservedUntilEnded(t *testing.T) {
+	group, err := newProcessGroup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgid := group.anchor.Process.Pid
+	run := func(script string) *exec.Cmd {
+		t.Helper()
+		cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", script)
+		group.adopt(cmd)
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("running in the group: %v", err)
+		}
+		return cmd
+	}
+	first := run("true")
+	if first.Process.Pid == pgid {
+		t.Fatal("the step's shell leads its group, so reaping it can free the id")
+	}
+	// Everything the step ran is gone and reaped. A process can join only a group
+	// that still exists, so this proves the id has not been released.
+	run("true")
+
+	group.end()
+	late := exec.Command("/bin/sh", "-c", "true")
+	late.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: pgid}
+	if err := late.Run(); err == nil {
+		t.Error("the group still exists after end; its anchor was not reaped")
 	}
 }
 

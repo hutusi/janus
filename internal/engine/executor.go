@@ -68,16 +68,16 @@ func (e *Engine) executeJob(ctx context.Context, rs *runState, job *model.Job, j
 		jr.StartedAt = time.Now()
 	})
 
-	var lingering []int // process groups that outlived the step that started them
+	var groups []*processGroup // one per step, held until the job ends
 	final := model.StatusSuccess
 	for i := range job.Steps {
 		if ctx.Err() != nil {
 			final = model.StatusCancelled
 			break
 		}
-		st, pgid := e.runStep(ctx, rs, job, jr, jr.Steps[i], job.Steps[i])
-		if pgid != 0 {
-			lingering = append(lingering, pgid)
+		st, group := e.runStep(ctx, rs, job, jr, jr.Steps[i], job.Steps[i])
+		if group != nil {
+			groups = append(groups, group)
 		}
 		if st != model.StatusSuccess {
 			final = st
@@ -88,10 +88,8 @@ func (e *Engine) executeJob(ctx context.Context, rs *runState, job *model.Job, j
 	// the job to end — but no longer: nothing else would stop these processes, and
 	// each would hold its ports, memory and deleted workspace until the daemon
 	// restarts.
-	for _, pgid := range lingering {
-		if err := killGroup(pgid); err == nil {
-			rs.logger.Info("killed processes a job left running", "run", rs.run.ID, "job", jr.Name, "pgid", pgid)
-		}
+	for _, group := range groups {
+		group.end()
 	}
 
 	rs.update(func() {
@@ -113,8 +111,9 @@ var stepWaitDelay = 2 * time.Second
 
 // runStep runs a single step as a host process, streaming combined stdout+stderr
 // to the store (and the optional tee). Besides the step's status it returns the
-// process group of anything the step left running, or 0; the caller must end it.
-func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *model.JobRun, sr *model.StepRun, step model.Step) (model.Status, int) {
+// process group it ran in, which may still hold processes the step left running;
+// the caller must end it. It is nil when the step never got as far as having one.
+func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *model.JobRun, sr *model.StepRun, step model.Step) (model.Status, *processGroup) {
 	rs.update(func() {
 		sr.Status = model.StatusRunning
 		sr.StartedAt = time.Now()
@@ -128,7 +127,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 			sr.ExitCode = -1
 			sr.FinishedAt = time.Now()
 		})
-		return model.StatusFailed, 0
+		return model.StatusFailed, nil
 	}
 	defer func() {
 		if cerr := closeLog(); cerr != nil {
@@ -137,6 +136,10 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 	}()
 
 	cmdStr, dir, env, err := e.prepare(rs, job, step)
+	var group *processGroup
+	if err == nil {
+		group, err = newProcessGroup()
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(w, "janus: %v\n", err)
 		rs.update(func() {
@@ -144,7 +147,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 			sr.ExitCode = -1
 			sr.FinishedAt = time.Now()
 		})
-		return model.StatusFailed, 0
+		return model.StatusFailed, nil
 	}
 
 	// A per-step timeout (if configured) cancels only this step; the run ctx
@@ -164,11 +167,10 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 	cmd.Stderr = w
 	// Kill the step's whole process group on cancel/timeout; WaitDelay bounds
 	// how long Wait blocks draining output if a child still holds the pipe.
-	setProcessGroup(cmd)
+	group.adopt(cmd)
 	cmd.WaitDelay = stepWaitDelay
 
 	runErr := cmd.Run()
-	lingering := lingeringGroup(cmd)
 	timedOut := e.stepTimeout > 0 && errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	if timedOut {
 		_, _ = fmt.Fprintf(w, "\njanus: step timed out after %s\n", e.stepTimeout)
@@ -203,7 +205,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 		sr.ExitCode = code
 		sr.FinishedAt = time.Now()
 	})
-	return status, lingering
+	return status, group
 }
 
 // classify maps a command's run error to an exit code and status. A run-level
