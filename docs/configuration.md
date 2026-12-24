@@ -84,7 +84,9 @@ Notes:
 `allow_repos` controls which repositories a webhook or manual trigger may run.
 A triggered repo is cloned and its `.janus/ci.yml` runs as **host processes with
 no isolation**, so this is the guard against a leaked webhook secret / API token
-being used to run an attacker-controlled repo.
+being used to run an attacker-controlled repo. It can't tell a fork's merge
+request from the project's own, so Janus refuses those separately
+([Merge requests from forks](gitlab-webhook-setup.md#merge-requests-from-forks)).
 
 - **Deny by default.** An empty or omitted `allow_repos` rejects every webhook
   and manual trigger with **403** (the server still starts, logging a warning).

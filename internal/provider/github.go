@@ -62,6 +62,7 @@ func (g GitHub) Parse(r *http.Request, body []byte) (*model.Event, error) {
 }
 
 type ghRepo struct {
+	ID       int64  `json:"id"`
 	FullName string `json:"full_name"`
 	CloneURL string `json:"clone_url"`
 	SSHURL   string `json:"ssh_url"`
@@ -151,7 +152,8 @@ func (g GitHub) parseGitHubPR(body []byte) (*model.Event, error) {
 				Repo ghRepo `json:"repo"`
 			} `json:"head"`
 			Base struct {
-				Ref string `json:"ref"`
+				Ref  string `json:"ref"`
+				Repo ghRepo `json:"repo"`
 			} `json:"base"`
 		} `json:"pull_request"`
 	}
@@ -164,12 +166,16 @@ func (g GitHub) parseGitHubPR(body []byte) (*model.Event, error) {
 	default:
 		return nil, ErrIgnoredEvent // labeled, assigned, closed, ...
 	}
-	repo, err := g.repoURL(m.PullRequest.Head.Repo)
+	head, base := m.PullRequest.Head.Repo, m.PullRequest.Base.Repo
+	if err := sameProject(projectID{head.ID, head.FullName}, projectID{base.ID, base.FullName}); err != nil {
+		return nil, fmt.Errorf("github: %w", err)
+	}
+	repo, err := g.repoURL(head)
 	if err != nil {
 		return nil, err
 	}
 	// Match against the base branch (where the PR would land); check out the PR's
-	// head commit from the head repo. Branch is the base so ${{ branch }} and
+	// head commit. Branch is the base so ${{ branch }} and
 	// on: merge_request.branches both refer to the destination — mirroring the
 	// GitLab MR mapping.
 	return &model.Event{
@@ -180,7 +186,7 @@ func (g GitHub) parseGitHubPR(body []byte) (*model.Event, error) {
 		Branch:   m.PullRequest.Base.Ref,
 		SHA:      m.PullRequest.Head.SHA,
 		Title:    m.PullRequest.Title,
-		RepoSlug: m.PullRequest.Head.Repo.FullName,
+		RepoSlug: head.FullName,
 	}, nil
 }
 

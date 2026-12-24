@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -59,6 +60,7 @@ type gitlabFormat struct {
 
 type glProject struct {
 	ID         int64  `json:"id"`
+	PathWithNS string `json:"path_with_namespace"`
 	GitHTTPURL string `json:"git_http_url"`
 	GitSSHURL  string `json:"git_ssh_url"`
 }
@@ -161,6 +163,11 @@ func (f gitlabFormat) parseMR(body []byte) (*model.Event, error) {
 			SourceBranch string   `json:"source_branch"`
 			Title        string   `json:"title"`
 			LastCommit   glCommit `json:"last_commit"`
+			// Both spellings of each side are documented by GitLab and GitCode;
+			// GitCode's own example payload carries only the *_project_id pair.
+			SourceProjectID int64     `json:"source_project_id"`
+			TargetProjectID int64     `json:"target_project_id"`
+			Source          glProject `json:"source"`
 		} `json:"object_attributes"`
 		Project glProject `json:"project"`
 	}
@@ -172,6 +179,12 @@ func (f gitlabFormat) parseMR(body []byte) (*model.Event, error) {
 		// actionable
 	default:
 		return nil, ErrIgnoredEvent // merge, close, approval, ...
+	}
+	// The top-level project block is the target, and the one cloned below.
+	source := projectID{id: cmp.Or(m.Attrs.SourceProjectID, m.Attrs.Source.ID), path: m.Attrs.Source.PathWithNS}
+	target := projectID{id: cmp.Or(m.Attrs.TargetProjectID, m.Project.ID), path: m.Project.PathWithNS}
+	if err := sameProject(source, target); err != nil {
+		return nil, fmt.Errorf("%s: %w", f.provider, err)
 	}
 	repo, err := f.repoURL(m.Project)
 	if err != nil {

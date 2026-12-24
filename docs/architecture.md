@@ -211,13 +211,21 @@ trigger (webhook / manual API; the CLI has its own synchronous path)
   failure falls back to a direct checkout — the mirror accelerates runs but
   can never fail one the direct path would serve. `persist-*` and `mirror-*`
   dirs deliberately survive restarts and the sweep.
+- **A merge request runs only when its source is its target.** The commit being
+  checked out supplies the pipeline file, so a fork's merge request is arbitrary
+  code from whoever opened it, and the allowlist cannot see that: GitLab and
+  GitCode expose the fork's head commit inside the allowlisted target project.
+  Every provider's parser must pass `provider.sameProject`, which also refuses a
+  payload that does not identify both sides. The refusal is answered `200`, since
+  hosts disable hooks that keep failing and anyone can open a fork merge request.
 - **No isolation:** jobs are host processes and can do anything the `janus` user
   can. Run as a dedicated unprivileged user. Containers are out of scope.
 
 ## Extending: new providers
 
 Implement `provider.Provider` (`Name`, `Verify`, `Parse → *model.Event`) and
-register it with `server.WithProvider`. The rest of the system — matching,
+register it with `server.WithProvider`. A merge-request parser must call
+`sameProject` before returning an event (see the fork rule above). The rest of the system — matching,
 checkout, scheduling — is provider-agnostic. `provider.GitLab` and
 `provider.GitHub` are the worked examples; Gitea would slot in the same way.
 

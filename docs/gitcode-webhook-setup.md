@@ -55,10 +55,18 @@ merge request matches on its **target** branch, `${{ branch }}` is the target,
 and `clone_url: "http" | "ssh"` selects `git_http_url` vs `git_ssh_url`. The same
 `.janus/ci.yml` works across every provider Janus supports.
 
-> **Fork / cross-repo merge requests are out of scope for v1** (the same limit as
-> GitLab): the merge request is cloned from its target project, so a request whose
-> source branch lives in a *fork* is not fetchable and the run fails checkout.
+> **Merge requests from forks are never run.** The commit carries its own
+> `.janus/ci.yml`, so running it would let whoever opened the request execute
+> commands on the Janus host. Janus compares `source_project_id` with
+> `target_project_id`; if they differ, or the payload doesn't identify both, it
+> answers `200 {"status":"ignored","reason":"…"}` and records no run.
 > Same-repository merge requests — the common case — work.
+>
+> ⚠️ This page used to say a fork's commit "is not fetchable". That was wrong:
+> GitCode publishes it in the target project as `refs/merge-requests/N/head`, so
+> **versions up to v0.4.1 run it**. Until you upgrade, turn off merge request
+> events on any project where people you don't trust can open one. See
+> [Merge requests from forks](gitlab-webhook-setup.md#merge-requests-from-forks).
 
 ## 4. Restricting which repos can run
 
@@ -80,7 +88,8 @@ and note that `clone_url: ssh` requires the entries in SSH form.
 
 ## 5. Response codes
 
-Identical to the other providers: `202` accepted, `200` ignored event, `403`
+Identical to the other providers: `202` accepted, `200` ignored event or fork
+merge request, `403`
 repo not in the [allowlist](configuration.md#repository-allowlist), `503`
 at capacity/store unavailable, `401` token/signature mismatch, `404` provider
 not configured.

@@ -94,6 +94,7 @@ func (g Gitee) Parse(r *http.Request, body []byte) (*model.Event, error) {
 
 // giteeRepo carries both key spellings Gitee emits for a repository.
 type giteeRepo struct {
+	ID         int64  `json:"id"`
 	FullName   string `json:"full_name"`
 	PathWithNS string `json:"path_with_namespace"`
 	CloneURL   string `json:"clone_url"`
@@ -107,6 +108,16 @@ func (r giteeRepo) slug() string {
 		return r.FullName
 	}
 	return r.PathWithNS
+}
+
+// path is the repository's identity for comparing two of them. Unlike slug it
+// prefers path_with_namespace: Gitee's full_name is built from display names
+// (its docs show "开源中国/Gitee" for oschina/gitee), which need not be unique.
+func (r giteeRepo) path() string {
+	if r.PathWithNS != "" {
+		return r.PathWithNS
+	}
+	return r.FullName
 }
 
 // repoURL picks the configured clone URL, trying the GitHub-style key then the
@@ -194,10 +205,10 @@ func (g Gitee) parseGiteeMR(body []byte) (*model.Event, error) {
 				Repo giteeRepo `json:"repo"`
 			} `json:"head"`
 			Base struct {
-				Ref string `json:"ref"`
+				Ref  string    `json:"ref"`
+				Repo giteeRepo `json:"repo"`
 			} `json:"base"`
 		} `json:"pull_request"`
-		Repository giteeRepo `json:"repository"`
 	}
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("gitee merge_request: %w", err)
@@ -208,18 +219,13 @@ func (g Gitee) parseGiteeMR(body []byte) (*model.Event, error) {
 	default:
 		return nil, ErrIgnoredEvent // merge, close, approved, tested, ...
 	}
-	// Prefer the PR head repo (the branch being proposed); fall back to the
-	// event's repository block for same-repo requests that omit it.
-	head := m.PullRequest.Head.Repo
+	head, base := m.PullRequest.Head.Repo, m.PullRequest.Base.Repo
+	if err := sameProject(projectID{head.ID, head.path()}, projectID{base.ID, base.path()}); err != nil {
+		return nil, fmt.Errorf("gitee: %w", err)
+	}
 	repo, err := g.repoURL(head)
 	if err != nil {
-		if repo, err = g.repoURL(m.Repository); err != nil {
-			return nil, err
-		}
-	}
-	slug := head.slug()
-	if slug == "" {
-		slug = m.Repository.slug()
+		return nil, err
 	}
 	source := m.SourceBranch
 	if source == "" {
@@ -239,6 +245,6 @@ func (g Gitee) parseGiteeMR(body []byte) (*model.Event, error) {
 		Branch:   target,
 		SHA:      m.PullRequest.Head.SHA,
 		Title:    m.Title,
-		RepoSlug: slug,
+		RepoSlug: head.slug(),
 	}, nil
 }
