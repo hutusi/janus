@@ -68,7 +68,12 @@ func (e *Engine) executeJob(ctx context.Context, rs *runState, job *model.Job, j
 		jr.StartedAt = time.Now()
 	})
 
-	var groups []*processGroup // one per step, held until the job ends
+	// One per step, held until the job ends. A single group for the whole job would
+	// hold fewer defunct placeholders, but a step that cleans up after itself with
+	// `trap 'kill 0' EXIT` (which succeeds under bash) would then also kill the
+	// server an earlier step started. The cost is one process-table entry per
+	// finished step of each running job.
+	var groups []*processGroup
 	final := model.StatusSuccess
 	for i := range job.Steps {
 		if ctx.Err() != nil {

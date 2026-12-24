@@ -88,7 +88,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/runs/{id}", s.requireAuth(s.handleGetRun))
 	s.mux.HandleFunc("GET /api/runs/{id}/logs", s.requireAuth(s.handleLogs))
 
-	// Read-only HTML dashboard (unauthenticated; put a proxy in front if needed).
+	// Read-only HTML dashboard. Unauthenticated by design, full logs included and
+	// even with an API token set: a browser can't send the token, and logging people
+	// in is the reverse proxy's job (docs/deployment.md, "Protect the dashboard").
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /runs/{id}", s.handleRunPage)
 	s.mux.HandleFunc("GET /runs/{id}/logs", s.handleRunLogs)
