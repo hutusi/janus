@@ -107,6 +107,15 @@
     if (every) timer = setTimeout(refresh, Math.min(every * Math.pow(2, failures), 60000));
   }
 
+  // assets names the static files a page uses. Their URLs contain a hash of their
+  // content, so they change when an upgrade changes the files.
+  function assets(doc) {
+    var files = doc.querySelectorAll('link[href^="/static/"], script[src^="/static/"]');
+    return Array.from(files, function (el) {
+      return el.getAttribute("href") || el.getAttribute("src");
+    }).join(" ");
+  }
+
   function refresh() {
     // A hidden tab has no reader; visibilitychange picks it up again.
     if (document.hidden || busy) return;
@@ -125,10 +134,9 @@
       if (html === undefined) return;
       var doc = new DOMParser().parseFromString(html, "text/html");
       var next = doc.querySelector("main[data-now]");
-      var script = doc.querySelector("script[src]");
-      // Something else answered (a proxy's login page), or Janus was upgraded
-      // and this script is outdated. Only a real load can sort either out.
-      if (!next || !script || script.getAttribute("src") !== ownSource) return location.reload();
+      // Something else answered (a proxy's login page), or Janus was upgraded and
+      // this script or stylesheet is outdated. Only a real load can sort that out.
+      if (!next || assets(doc) !== ownAssets) return location.reload();
       failures = 0;
       document.title = doc.title;
       if (selecting()) return schedule(); // a selection begun during the fetch
@@ -151,7 +159,7 @@
     schedule();
   }
 
-  var ownSource = document.currentScript.getAttribute("src");
+  var ownAssets = assets(document);
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden && currentMain().dataset.refresh) refresh();
   });
