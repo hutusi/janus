@@ -29,15 +29,20 @@ func TestFileListRepairWaitsForWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Stand in for a writer that is part-way through adding the reason, and give
-	// the listing time to get as far as it can.
+	// Stand in for a writer that is part-way through adding the reason. The listing
+	// must wait for it: one that finishes now has rebuilt the summary from a record
+	// that is about to change, even if the writer happens to replace it below.
 	st.repairMu.RLock()
 	done := make(chan error, 1)
 	go func() {
 		_, err := st.ListRuns(0, 0)
 		done <- err
 	}()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("the listing finished while a writer was at work (error: %v)", err)
+	case <-time.After(100 * time.Millisecond):
+	}
 	run.Reason = "cancelled via API"
 	data, err := json.Marshal(run)
 	if err != nil {
