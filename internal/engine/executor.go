@@ -68,16 +68,33 @@ func (e *Engine) executeJob(ctx context.Context, rs *runState, job *model.Job, j
 		jr.StartedAt = time.Now()
 	})
 
+	// One per step, held until the job ends. A single group for the whole job would
+	// hold fewer defunct placeholders, but a step that cleans up after itself with
+	// `trap 'kill 0' EXIT` (which succeeds under bash) would then also kill the
+	// server an earlier step started. The cost is one process-table entry per
+	// finished step of each running job.
+	var groups []*processGroup
 	final := model.StatusSuccess
 	for i := range job.Steps {
 		if ctx.Err() != nil {
 			final = model.StatusCancelled
 			break
 		}
-		if st := e.runStep(ctx, rs, job, jr, jr.Steps[i], job.Steps[i]); st != model.StatusSuccess {
+		st, group := e.runStep(ctx, rs, job, jr, jr.Steps[i], job.Steps[i])
+		if group != nil {
+			groups = append(groups, group)
+		}
+		if st != model.StatusSuccess {
 			final = st
 			break
 		}
+	}
+	// A step may leave a server running for later steps to use, so this waits for
+	// the job to end — but no longer: nothing else would stop these processes, and
+	// each would hold its ports, memory and deleted workspace until the daemon
+	// restarts.
+	for _, group := range groups {
+		group.end()
 	}
 
 	rs.update(func() {
@@ -92,9 +109,16 @@ func (e *Engine) executeJob(ctx context.Context, rs *runState, job *model.Job, j
 	return final
 }
 
+// stepWaitDelay bounds how long a step may take to close its output once its
+// command has exited or been killed. A var, not a const, only so tests can shrink
+// it. The workspace's git commands use the same bound (gitWaitDelay).
+var stepWaitDelay = 2 * time.Second
+
 // runStep runs a single step as a host process, streaming combined stdout+stderr
-// to the store (and the optional tee).
-func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *model.JobRun, sr *model.StepRun, step model.Step) model.Status {
+// to the store (and the optional tee). Besides the step's status it returns the
+// process group it ran in, which may still hold processes the step left running;
+// the caller must end it. It is nil when the step never got as far as having one.
+func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *model.JobRun, sr *model.StepRun, step model.Step) (model.Status, *processGroup) {
 	rs.update(func() {
 		sr.Status = model.StatusRunning
 		sr.StartedAt = time.Now()
@@ -108,7 +132,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 			sr.ExitCode = -1
 			sr.FinishedAt = time.Now()
 		})
-		return model.StatusFailed
+		return model.StatusFailed, nil
 	}
 	defer func() {
 		if cerr := closeLog(); cerr != nil {
@@ -117,6 +141,10 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 	}()
 
 	cmdStr, dir, env, err := e.prepare(rs, job, step)
+	var group *processGroup
+	if err == nil {
+		group, err = newProcessGroup()
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(w, "janus: %v\n", err)
 		rs.update(func() {
@@ -124,7 +152,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 			sr.ExitCode = -1
 			sr.FinishedAt = time.Now()
 		})
-		return model.StatusFailed
+		return model.StatusFailed, nil
 	}
 
 	// A per-step timeout (if configured) cancels only this step; the run ctx
@@ -144,8 +172,8 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 	cmd.Stderr = w
 	// Kill the step's whole process group on cancel/timeout; WaitDelay bounds
 	// how long Wait blocks draining output if a child still holds the pipe.
-	setProcessGroup(cmd)
-	cmd.WaitDelay = 2 * time.Second
+	group.adopt(cmd)
+	cmd.WaitDelay = stepWaitDelay
 
 	runErr := cmd.Run()
 	timedOut := e.stepTimeout > 0 && errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
@@ -153,7 +181,18 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 		_, _ = fmt.Fprintf(w, "\njanus: step timed out after %s\n", e.stepTimeout)
 	}
 	var ee *exec.ExitError
-	if runErr != nil && !errors.As(runErr, &ee) && ctx.Err() == nil && !timedOut {
+	switch {
+	case runErr == nil || errors.As(runErr, &ee) || ctx.Err() != nil || timedOut:
+		// Succeeded, exited non-zero, or was stopped: the log speaks for itself.
+	case errors.Is(runErr, exec.ErrWaitDelay):
+		// The shell exited 0 but something it started still holds the output pipe.
+		// This stays a failure — output after this point would be lost, so the log
+		// cannot be called complete — but Go's own error names WaitDelay, which
+		// tells a pipeline author nothing about what to change.
+		_, _ = fmt.Fprintf(w, "\njanus: the step's command finished, but a background process it started "+
+			"still held its output open after %s, so the step failed; redirect that process's output, "+
+			"e.g. `command >file 2>&1 &`\n", stepWaitDelay)
+	default:
 		// The process never ran (missing working directory, absent shell
 		// binary) — without this line the step log would be empty and the
 		// only evidence a bare exit -1. Go blames the shell binary
@@ -171,7 +210,7 @@ func (e *Engine) runStep(ctx context.Context, rs *runState, job *model.Job, jr *
 		sr.ExitCode = code
 		sr.FinishedAt = time.Now()
 	})
-	return status
+	return status, group
 }
 
 // classify maps a command's run error to an exit code and status. A run-level

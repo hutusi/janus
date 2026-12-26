@@ -10,7 +10,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +160,131 @@ jobs:
 			}
 			if run.Event.Kind != model.EventPush {
 				t.Errorf("event kind = %q, want push", run.Event.Kind)
+			}
+		})
+	}
+}
+
+// commitForkMR commits files on a detached HEAD in repo and publishes the commit
+// only as refs/merge-requests/1/head, the way a git host exposes a fork's merge
+// request inside the target project: on no branch, but fetchable by SHA.
+func commitForkMR(t *testing.T, repo string, files map[string]string) (sha string) {
+	t.Helper()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo,
+			"-c", "user.name=mallory", "-c", "user.email=mallory@example.com",
+			"-c", "commit.gpgsign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	branch := git("rev-parse", "--abbrev-ref", "HEAD")
+	git("checkout", "-q", "--detach")
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "-A")
+	git("commit", "-q", "-m", "fork change")
+	sha = git("rev-parse", "HEAD")
+	git("update-ref", "refs/merge-requests/1/head", sha)
+	git("checkout", "-q", branch)
+	return sha
+}
+
+// postSigned delivers body to a provider's webhook the way that host would.
+func postSigned(t *testing.T, ts *httptest.Server, provider, body string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest("POST", ts.URL+"/webhooks/"+provider, strings.NewReader(body))
+	switch provider {
+	case "gitlab":
+		req.Header.Set("X-Gitlab-Event", "Merge Request Hook")
+		req.Header.Set("X-Gitlab-Token", testGitLabSecret)
+	case "gitcode":
+		req.Header.Set("X-GitCode-Event", "Merge Request Hook")
+		req.Header.Set("X-GitCode-Token", testGitCodeSecret)
+	case "gitee":
+		req.Header.Set("X-Gitee-Event", "Merge Request Hook")
+		req.Header.Set("X-Gitee-Token", testGiteeSecret)
+	case "github":
+		mac := hmac.New(sha256.New, []byte(testGitHubSecret))
+		mac.Write([]byte(body))
+		req.Header.Set("X-GitHub-Event", "pull_request")
+		req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	default:
+		t.Fatalf("unknown provider %q", provider)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// A merge request from a fork carries the fork's own .janus/ci.yml, so running
+// it hands the host to anyone who can open one. The repository here declares
+// only on: push — the fork adds the merge_request trigger itself, which is why a
+// push-only pipeline was never a defence.
+//
+// The marker file is what the test is really about: it proves whether the
+// fork's step executed, independently of how the delivery was answered.
+func TestWebhookForkMergeRequestNeverRuns(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	gitlabBody := func(repo, sha string) string {
+		return fmt.Sprintf(`{"project": {"id": 1, "git_http_url": %q},
+			"object_attributes": {"action": "open", "target_branch": "main", "source_branch": "evil",
+			"source_project_id": 2, "target_project_id": 1, "last_commit": {"id": %q}}}`, repo, sha)
+	}
+	headBase := func(action string) func(repo, sha string) string {
+		return func(repo, sha string) string {
+			return fmt.Sprintf(`{"action": %q, "source_branch": "evil", "target_branch": "main", "pull_request": {
+				"head": {"ref": "evil", "sha": %q, "repo": {"id": 2, "full_name": "mallory/app", "clone_url": %q}},
+				"base": {"ref": "main", "repo": {"id": 1, "full_name": "acme/app"}}}}`, action, sha, repo)
+		}
+	}
+	for _, tc := range []struct {
+		provider string
+		body     func(repo, sha string) string
+	}{
+		{"gitlab", gitlabBody},
+		{"gitcode", gitlabBody},
+		{"github", headBase("opened")},
+		{"gitee", headBase("open")},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "pwned")
+			repo, _ := initGitRepo(t, "name: ci\non: { push: {} }\njobs:\n  build:\n    steps:\n      - run: echo ok\n")
+			sha := commitForkMR(t, repo, map[string]string{".janus/ci.yml": "name: evil\non: { merge_request: {} }\njobs:\n  build:\n    steps:\n      - run: touch '" + marker + "'\n"})
+			ts := newTestServer(t)
+
+			resp := postSigned(t, ts, tc.provider, tc.body(repo, sha))
+			defer func() { _ = resp.Body.Close() }()
+			var body struct {
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+				RunID  string `json:"run_id"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.RunID != "" {
+				run := pollRun(t, ts, body.RunID, 15*time.Second)
+				_, err := os.Stat(marker)
+				t.Fatalf("a fork's merge request was accepted: run %s, its command executed: %v", run.Status, err == nil)
+			}
+			// 2xx on purpose: hosts disable a hook that keeps failing, so a
+			// refusal must not let a stranger switch the repository's CI off.
+			if resp.StatusCode != http.StatusOK || body.Status != "ignored" || !strings.Contains(body.Reason, "fork") {
+				t.Errorf("answer = %d %+v, want 200 ignored naming the fork", resp.StatusCode, body)
+			}
+			if list := getText(t, ts.URL+"/api/runs"); strings.TrimSpace(list) != "[]" {
+				t.Errorf("runs = %s, want none recorded", list)
 			}
 		})
 	}

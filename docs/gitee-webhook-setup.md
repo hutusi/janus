@@ -57,6 +57,14 @@ branch. Gitee sends both GitHub-style (`clone_url`/`ssh_url`) and GitLab-style
 (`git_http_url`/`git_ssh_url`) clone URLs; Janus uses whichever the selected
 [`clone_url`](configuration.md#ssh-clone-urls) transport provides.
 
+> **Pull requests from forks are never run.** The commit carries its own
+> `.janus/ci.yml`, so running it would let whoever opened the PR execute commands
+> on the Janus host. Janus compares `pull_request.head.repo` with
+> `pull_request.base.repo`; if they differ, or the payload doesn't identify both,
+> it answers `200 {"status":"ignored","reason":"…"}` and records no run. Up to
+> v0.4.1 a fork PR ran if `allow_repos` covered the fork's URL, as `"*"` does. See
+> [Merge requests from forks](gitlab-webhook-setup.md#merge-requests-from-forks).
+
 ## 4. Restricting which repos can run
 
 Janus runs the triggered repo's pipeline as **host processes with no isolation**.
@@ -78,7 +86,8 @@ and note that `clone_url: ssh` requires the entries in SSH form.
 
 ## 5. Response codes
 
-Identical to the other providers: `202` accepted, `200` ignored event, `403`
+Identical to the other providers: `202` accepted, `200` ignored event or fork
+pull request, `403`
 repo not in the [allowlist](configuration.md#repository-allowlist), `503`
 at capacity/store unavailable, `401` token/signature mismatch, `404` provider
 not configured.

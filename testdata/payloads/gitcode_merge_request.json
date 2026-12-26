@@ -14,6 +14,8 @@
     "iid": 1,
     "target_branch": "main",
     "source_branch": "feature/login",
+    "source_project_id": 1848674,
+    "target_project_id": 1848674,
     "title": "Add login form",
     "state": "opened",
     "action": "open",

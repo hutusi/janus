@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/hutusi/janus/internal/model"
+	"github.com/hutusi/janus/internal/store"
 )
 
 const maxListLimit = 500
@@ -40,10 +42,30 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, runs)
 }
 
+// loadRun fetches a run for a handler. When it cannot, it returns the status and
+// message to answer with: 404 only when there is no such run, and 500 when the
+// record exists but could not be read. Answering 404 for a disk or permission
+// error told clients a run was gone when it was the store that needed attention.
+//
+// The 500's message is fixed. The underlying error can name paths on the host and
+// the dashboard is unauthenticated, so the detail goes to the log only.
+func (s *Server) loadRun(id string) (run *model.Run, status int, msg string) {
+	run, err := s.store.GetRun(id)
+	switch {
+	case err == nil:
+		return run, http.StatusOK, ""
+	case errors.Is(err, store.ErrNotFound):
+		return nil, http.StatusNotFound, err.Error()
+	default:
+		s.logger.Error("run record could not be read", "run_id", id, "err", err)
+		return nil, http.StatusInternalServerError, "the run's record could not be read; see the server log"
+	}
+}
+
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
-	run, err := s.store.GetRun(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+	run, status, msg := s.loadRun(r.PathValue("id"))
+	if run == nil {
+		writeError(w, status, msg)
 		return
 	}
 	writeJSON(w, http.StatusOK, run)
@@ -55,9 +77,9 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 // process exits concurrently still finishes on its own terms.
 func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	run, err := s.store.GetRun(id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+	run, status, msg := s.loadRun(id)
+	if run == nil {
+		writeError(w, status, msg)
 		return
 	}
 	if run.Status.Terminal() {
@@ -77,9 +99,9 @@ func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 // ?follow=1, streams) one step's output; otherwise it returns a snapshot of the
 // whole run's logs with a header per step.
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
-	run, err := s.store.GetRun(r.PathValue("id"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+	run, status, msg := s.loadRun(r.PathValue("id"))
+	if run == nil {
+		writeError(w, status, msg)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -100,6 +122,41 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeRunLogs(w, run)
+}
+
+// handleRunLogs serves full logs as plain text for the dashboard's links: one
+// step's with ?job=&step=, otherwise the whole run's. It exists beside the /api
+// route because a browser following a link sends no bearer token, so with an
+// api_token configured every full-log link was a 401. Like the pages, it is open
+// unless a proxy protects it. There is no ?follow=1 here; the page refreshes.
+func (s *Server) handleRunLogs(w http.ResponseWriter, r *http.Request) {
+	run, status, msg := s.loadRun(r.PathValue("id"))
+	if run == nil {
+		http.Error(w, msg, status)
+		return
+	}
+	q := r.URL.Query()
+	if !q.Has("job") && !q.Has("step") {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		s.writeRunLogs(w, run)
+		return
+	}
+	step, err := strconv.Atoi(q.Get("step"))
+	if err != nil || !hasStep(run, q.Get("job"), step) {
+		http.Error(w, "this run has no such job and step", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	s.copyStep(w, run.ID, q.Get("job"), step)
+}
+
+func hasStep(run *model.Run, job string, step int) bool {
+	for _, jr := range run.Jobs {
+		if jr.Name == job {
+			return slices.ContainsFunc(jr.Steps, func(sr *model.StepRun) bool { return sr.Index == step })
+		}
+	}
+	return false
 }
 
 // writeRunLogs writes every step's logs in job/step order, each under a header.

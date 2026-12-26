@@ -68,16 +68,20 @@ Matching happens *after* the delivery is answered: every accepted event gets a
 parse, and `on:` match run in the background. A non-matching event's run is
 recorded as **skipped**; a checkout or pipeline error is recorded as **failed**.
 
-> **Fork pull requests** are out of scope for v1 (the same limit as GitLab fork
-> MRs): the checkout assumes the head branch is fetchable from the repo Janus
-> clones.
+> **Pull requests from forks are never run.** The commit carries its own
+> `.janus/ci.yml`, so running it would let whoever opened the PR execute commands
+> on the Janus host. Janus compares the head and base repositories; if they
+> differ, or the payload doesn't identify both (a deleted fork, say), it answers
+> `200 {"status":"ignored","reason":"…"}` and records no run. Up to v0.4.1 a fork
+> PR ran if `allow_repos` covered the fork's URL, as `"*"` does. See
+> [Merge requests from forks](gitlab-webhook-setup.md#merge-requests-from-forks).
 
 ## 4. Response codes
 
 | Code | Meaning |
 |------|---------|
 | 202  | Delivery accepted; a run was recorded (`run_id` in the body). |
-| 200  | Ignored event type (`ping`, branch/tag deletion, a non-branch non-tag ref, non-actionable PR action). |
+| 200  | Ignored event type (`ping`, branch/tag deletion, a non-branch non-tag ref, non-actionable PR action), or a pull request from a fork (`reason` in the body). |
 | 403  | `{"status":"rejected"}` — the repository is not in the allowlist. |
 | 503  | Janus is at capacity or its store is unavailable (`Retry-After` set) — GitHub retries. |
 | 401  | Signature mismatch (`X-Hub-Signature-256`). |

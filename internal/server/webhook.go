@@ -18,8 +18,8 @@ const maxWebhookBody = 5 << 20 // 5 MiB
 // handleWebhook verifies, normalizes, and acts on a provider webhook.
 //
 // Status codes: 404 unknown provider, 401 bad signature, 400 unreadable/
-// malformed payload, 200 for ignored event types, and 202 when a run is
-// recorded and accepted. The 202 is written before any git work — checkout,
+// malformed payload, 200 for ignored event types and refused fork merge
+// requests, and 202 when a run is recorded and accepted. The 202 is written before any git work — checkout,
 // parse, and `on:` matching happen in the background so a provider's short
 // delivery timeout never races the checkout; those outcomes (failed with a
 // reason, skipped for a non-matching event) land on the run record instead of
@@ -54,6 +54,14 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	ev, err := reg.provider.Parse(r, body)
 	if errors.Is(err, provider.ErrIgnoredEvent) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+		return
+	}
+	if errors.Is(err, provider.ErrForkRequest) {
+		// 2xx although it is a refusal — see ErrForkRequest. The reason goes
+		// back in the body so it shows in the host's delivery log, where someone
+		// wondering why a merge request never ran will look first.
+		s.logger.Warn("webhook ignored: merge request from a fork", "provider", name, "err", err)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored", "reason": err.Error()})
 		return
 	}
 	if err != nil {

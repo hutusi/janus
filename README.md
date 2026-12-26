@@ -48,7 +48,7 @@ command — see the [deployment guide](docs/deployment.md#quick-install-scripted
 Requires Go (see [`go.mod`](go.mod)). Its `toolchain` line is only a *minimum*.
 An older Go is switched up to it automatically, but a newer one is used
 as-is, standard library included. So build with the latest patch release of
-whichever Go line you have: `go1.26.11`+ or `go1.27.4`+ as of this writing.
+whichever Go line you have: `go1.26.12`+ or `go1.27.5`+ as of this writing.
 Releases after v0.4.0 are built with exactly the pinned toolchain. v0.4.0
 predates the pin: it was built with go1.25.12 and carries the standard-library
 vulnerabilities listed in the [changelog](CHANGELOG.md), so upgrade from it.
@@ -116,12 +116,13 @@ janus run --repo https://gitlab.com/acme/app.git --sha <commit> --ref refs/heads
 | Method & path                     | Purpose |
 |-----------------------------------|---------|
 | `POST /api/trigger`               | Manually start a run: `{"repo_url","branch","sha","ref","pipeline_path"}` → `202 {"run_id"}` (requires `--api-token`; repo must be in the allowlist; `pipeline_path` optionally picks a committed pipeline file by name relative to the pipeline directory, e.g. `"release.yml"` → `.janus/release.yml`; a `"ref"` of `refs/tags/v1.0.0` records the tag, so `${{ tag }}` works). The 202 is written before the checkout; poll `GET /api/runs/{id}` for the outcome — a checkout/pipeline failure appears there as a `failed` run with a reason. Unknown JSON fields are a `400`; when the run queue is full, `503` with `Retry-After` — retry later. |
-| `GET /api/runs`                   | List run **summaries**, newest first (`?limit=&offset=` for paging); no per-step `jobs` — see the detail endpoint |
+| `GET /api/runs`                   | List run **summaries**, newest first (`?limit=&offset=` for paging), each with a `reason` when it failed, was cancelled or was skipped; no per-step `jobs` — see the detail endpoint |
 | `GET /api/runs/{id}`              | Run detail (job/step statuses, exit codes) |
 | `GET /api/runs/{id}/logs`         | Combined logs; `?job=&step=` for one step; `?follow=1` to stream (bounded: 32 concurrent followers, 15 min per stream, 30 s per write — a saturated server answers `503` + `Retry-After`, and a stream that hits a limit ends with a marker or is dropped; reconnect to continue) |
 | `POST /api/runs/{id}/cancel`      | Cancel a pending or running run (requires `--api-token`; it kills host processes). `202` = cancel delivered — best-effort and asynchronous, poll the run for the terminal `cancelled` state; `409` if the run already finished |
 | `GET /healthz`                    | Health + version |
-| `GET /` and `/runs/{id}`          | Read-only HTML dashboard: statuses plus run/job/step durations (in-progress ones tick live); paginated run list (`?page=N`); auto-refreshes while runs are active (`/favicon.svg` serves the logo) |
+| `GET /runs/{id}/logs`             | The dashboard's full logs as plain text; `?job=&step=` for one step. Like the dashboard, **not** behind the API token |
+| `GET /` and `/runs/{id}`          | Read-only HTML dashboard: repository, commit title, status and failure reason, plus run/job/step durations (in-progress ones tick live); paginated run list (`?page=N`); updates in place while runs are active (`/favicon.svg` serves the logo, `/static/` the stylesheet and script) |
 
 ```sh
 # /api/trigger requires --api-token (it runs code on the host)

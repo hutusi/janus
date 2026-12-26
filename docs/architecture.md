@@ -108,7 +108,10 @@ trigger (webhook / manual API; the CLI has its own synchronous path)
                             (default /bin/sh on unix, cmd on Windows; or shell:)
           env merge (curated base → workflow → job → step), ${{...}} interpolation
           combined stdout+stderr streamed to store.LogWriter (+ CLI tee)
-          process group per step; cancel/timeout kills the whole group
+          process group per step; cancel/timeout kills the whole group, and job
+          end kills whatever finished steps left in theirs. Each group is led by
+          an unreaped placeholder (a defunct `sh` in `ps`), so its id can't be
+          reused before Janus is done with it
       store.UpdateRun on every status change
   → workspace cleaned up; non-terminal jobs/steps marked skipped
 ```
@@ -129,7 +132,13 @@ trigger (webhook / manual API; the CLI has its own synchronous path)
   what startup reconciliation reads back — an intermediate `running` state lost
   to a power cut is repaired by that same reconciliation, so paying a disk flush
   on every step transition would buy nothing. `summary.json` is never flushed at
-  all: it is a listing cache that `readSummary` rebuilds from `run.json`.
+  all: it is a listing cache that `readSummary` rebuilds from `run.json`. A lock
+  keeps that rebuild apart from the writers, so it can't replace a newer summary
+  with an older one.
+- **Listing re-reads only what changed.** The store keeps finished runs' parsed
+  summaries in memory and checks each against its file's identity, size and mtime
+  on every scan. Writers never invalidate the cache, so no write can race a scan into
+  serving stale data, and records edited or deleted by hand are still noticed.
 - **Path filters fail open.** A `paths`/`paths-ignore` filter only ever skips
   work on a *successfully computed* changed-file set (`ChangedFiles.Known`).
   Every failure path — a new branch with no base, a base the server no longer
@@ -211,13 +220,21 @@ trigger (webhook / manual API; the CLI has its own synchronous path)
   failure falls back to a direct checkout — the mirror accelerates runs but
   can never fail one the direct path would serve. `persist-*` and `mirror-*`
   dirs deliberately survive restarts and the sweep.
+- **A merge request runs only when its source is its target.** The commit being
+  checked out supplies the pipeline file, so a fork's merge request is arbitrary
+  code from whoever opened it, and the allowlist cannot see that: GitLab and
+  GitCode expose the fork's head commit inside the allowlisted target project.
+  Every provider's parser must pass `provider.sameProject`, which also refuses a
+  payload that does not identify both sides. The refusal is answered `200`, since
+  hosts disable hooks that keep failing and anyone can open a fork merge request.
 - **No isolation:** jobs are host processes and can do anything the `janus` user
   can. Run as a dedicated unprivileged user. Containers are out of scope.
 
 ## Extending: new providers
 
 Implement `provider.Provider` (`Name`, `Verify`, `Parse → *model.Event`) and
-register it with `server.WithProvider`. The rest of the system — matching,
+register it with `server.WithProvider`. A merge-request parser must call
+`sameProject` before returning an event (see the fork rule above). The rest of the system — matching,
 checkout, scheduling — is provider-agnostic. `provider.GitLab` and
 `provider.GitHub` are the worked examples; Gitea would slot in the same way.
 

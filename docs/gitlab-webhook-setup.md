@@ -56,7 +56,7 @@ is recorded on the run's event.
 |-----------------------|--------|
 | Push Hook             | Checks out `after` (the new commit) on the pushed branch; `before` is kept as the diff base for [`paths` filters](pipeline-reference.md#path-filters). |
 | Tag Push Hook         | Checks out `checkout_sha` — the *commit* the tag names — and records the tag. Only workflows declaring [`on.push.tags`](pipeline-reference.md#tag-filters) run; the rest ignore it. `before` is not kept: a tag push has no diff base. |
-| Merge Request Hook    | On `open`/`reopen`/`update`, checks out the MR's head commit. |
+| Merge Request Hook    | On `open`/`reopen`/`update`, checks out the MR's head commit. MRs from forks are [refused](#merge-requests-from-forks). |
 | Branch/tag deletion   | Ignored (the `after` SHA is all zeros). |
 | MR `merge`/`close`/…  | Ignored. |
 | Other event types     | Ignored. |
@@ -81,12 +81,32 @@ error is recorded as **failed**. The delivery response never waits on git, so
 GitLab's ~10-second webhook timeout cannot fail a delivery whose clone is
 merely slow.
 
+### Merge requests from forks
+
+**Janus never runs a merge request whose source is another project.** The commit
+it would check out carries its own `.janus/ci.yml`, so running it would let
+whoever opened the MR execute commands on the Janus host. That holds even when
+your pipeline declares only `on: push`, because the fork's copy can add
+`merge_request`. The [allowlist](configuration.md#repository-allowlist) doesn't
+catch it: GitLab publishes a fork's head commit inside the *target* project
+(`refs/merge-requests/N/head`), and that is the URL being cloned.
+
+Janus compares the payload's source and target projects. If they differ, or the
+payload doesn't identify both, it answers
+`200 {"status":"ignored","reason":"…"}`, logs a warning, and records no run. To
+build a fork's change, review it and then push it to a branch in the project
+itself. There is no setting to turn this off.
+
+⚠️ **Versions up to v0.4.1 run these merge requests.** Until you upgrade, turn
+off *Merge request events* on the webhook of any project where people you don't
+trust can open one.
+
 ## 4. Response codes
 
 | Code | Meaning |
 |------|---------|
 | 202  | Delivery accepted; a run was recorded (`run_id` in the body). Its outcome — success, failed + reason (bad checkout/pipeline), or skipped + reason (branch didn't match) — appears on the run in the dashboard and `GET /api/runs/{id}`. |
-| 200  | Ignored event type (branch deletion, MR merge/close, non-push/MR hooks). |
+| 200  | Ignored event type (branch deletion, MR merge/close, non-push/MR hooks), or a merge request from a fork (`reason` in the body). |
 | 403  | `{"status":"rejected"}` — the repository is not in the allowlist (see below). |
 | 503  | Janus is at capacity or its store is unavailable (`Retry-After` set) — GitLab retries rather than dropping the event. |
 | 401  | Secret token mismatch. |
@@ -162,8 +182,8 @@ See [configuration.md](configuration.md#repository-allowlist) for matching rules
   Docker-internal hostname or wrong port in `git_ssh_url`), the run fails with
   `Connection timed out` / `Could not resolve hostname` as its reason — fix
   the platform's external SSH domain/port setting rather than Janus.
-- **Same-repo merge requests:** the fallback ref fetch assumes the MR source
-  branch exists in the project. Fork MRs are out of scope for v1.
+- **Same-repo merge requests only:** merge requests from forks are
+  [refused](#merge-requests-from-forks).
 - **GitHub** is also supported — see
   [github-webhook-setup.md](github-webhook-setup.md). Gitea is not implemented;
   the `provider.Provider` interface is the seam to add it.

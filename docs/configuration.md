@@ -72,8 +72,11 @@ Notes:
 - **`POST /api/trigger` always requires an API token** — it runs code on the
   host, so without a token it is **disabled** (`403`). Read endpoints
   (`GET /api/runs…`) require the token only when one is configured.
-- The HTML dashboard (`/`, `/runs/{id}`) is **not** behind the API token. Put a
-  reverse proxy in front if it must be protected.
+- The HTML dashboard (`/`, `/runs/{id}`, `/runs/{id}/logs`) is **not** behind the
+  API token, and has no login of its own. **Anyone who can reach it can read every
+  run's full logs.** Unless that is intended, keep Janus on a loopback address
+  behind a reverse proxy that asks for a login
+  ([Protect the dashboard](deployment.md#protect-the-dashboard)).
 - On `SIGINT`/`SIGTERM`, Janus stops accepting requests and waits up to 30s for
   in-flight runs to finish; overrunning runs are cancelled (process-group
   kill) and recorded as `cancelled`. After a crash or hard kill, the next
@@ -84,7 +87,9 @@ Notes:
 `allow_repos` controls which repositories a webhook or manual trigger may run.
 A triggered repo is cloned and its `.janus/ci.yml` runs as **host processes with
 no isolation**, so this is the guard against a leaked webhook secret / API token
-being used to run an attacker-controlled repo.
+being used to run an attacker-controlled repo. It can't tell a fork's merge
+request from the project's own, so Janus refuses those separately
+([Merge requests from forks](gitlab-webhook-setup.md#merge-requests-from-forks)).
 
 - **Deny by default.** An empty or omitted `allow_repos` rejects every webhook
   and manual trigger with **403** (the server still starts, logging a warning).

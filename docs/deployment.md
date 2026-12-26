@@ -201,6 +201,35 @@ ci.example.com {
 nginx works equally well (`proxy_pass http://127.0.0.1:8080;`). See the
 [reverse-proxy note](configuration.md#config-file) in the configuration docs.
 
+### Protect the dashboard
+
+Janus has no login for its dashboard, so TLS alone leaves every run, including its
+**full logs**, readable by anyone who can open the site. Setting `api_token` does
+not change that: it guards `/api/`, not the pages. Have the proxy ask for a
+password, except on the paths that machines call and that check their own
+credentials:
+
+```nginx
+location / {
+    auth_basic           "Janus";
+    auth_basic_user_file /etc/nginx/janus.htpasswd;   # htpasswd -c … <user>
+    proxy_pass           http://127.0.0.1:8080;
+}
+# Webhooks are verified with the provider's secret; /healthz shows only status
+# and version.
+location ~ ^/(webhooks/|healthz$) {
+    proxy_pass http://127.0.0.1:8080;
+}
+# The API uses the same Authorization header as Basic Auth, so it can't sit behind
+# both. Without an api_token its read endpoints are open: set one, or leave this
+# block out.
+location /api/ {
+    proxy_pass http://127.0.0.1:8080;
+}
+```
+
+Caddy's equivalent is `basic_auth` with a matcher that excludes the same paths.
+
 ### "Connection refused" from other machines
 
 By design: the service binds **`127.0.0.1:8080`** (the `addr` in
@@ -213,7 +242,7 @@ To expose it directly on a trusted network instead, set `addr: "0.0.0.0:8080"`
 in `/etc/janus/janus.yml`, run `sudo systemctl restart janus`, and open the port
 in your firewall / cloud security group ("refused" becoming "timeout" means the
 firewall is the remaining blocker). Understand what that trades away: the
-dashboard is not behind the API token, and the token and webhook secret then
+dashboard, full logs included, is not behind the API token, and the token and webhook secret then
 travel as plain HTTP. Note that re-running `install.sh --addr …` does **not**
 change an existing install — the installer never overwrites an existing config;
 edit the file.
@@ -414,7 +443,8 @@ mind:
   a key or `known_hosts` there for SSH clones
   ([Troubleshooting](#ssh-clone-fails-known_hosts-permission-denied)).
 - **Stay behind the loopback bind + proxy** from step 3 so the unprotected
-  dashboard and read `/api` endpoints are not exposed directly.
+  dashboard and read `/api` endpoints are not exposed directly, and have the proxy
+  [ask for a login](#protect-the-dashboard).
 - **The `allow_repos` allowlist is your last line of defence** if a webhook
   secret or API token leaks — keep it as tight as possible.
 - **Graceful stop**: `KillMode=mixed` sends `SIGTERM` to the main process only,

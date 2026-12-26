@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -334,8 +335,8 @@ func TestFileGetRunRejectsOversized(t *testing.T) {
 	if err := os.WriteFile(path, make([]byte, maxRunFileBytes+1), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.GetRun("r1"); err == nil || !strings.Contains(err.Error(), "too large") {
-		t.Errorf("GetRun on an oversized record = %v, want a too-large error", err)
+	if _, err := st.GetRun("r1"); err == nil || !strings.Contains(err.Error(), "too large") || errors.Is(err, ErrNotFound) {
+		t.Errorf("GetRun on an oversized record = %v, want a too-large error that is not ErrNotFound", err)
 	}
 }
 
@@ -647,8 +648,10 @@ func TestFileUnreadableRunDirWithinGraceIsIgnored(t *testing.T) {
 
 func TestFileStoreMissingRun(t *testing.T) {
 	st, _ := NewFile(t.TempDir())
-	if _, err := st.GetRun("nope"); err == nil {
-		t.Error("expected error for missing run")
+	for _, id := range []string{"nope", "../etc"} {
+		if _, err := st.GetRun(id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("GetRun(%q) = %v, want ErrNotFound", id, err)
+		}
 	}
 	// Reading logs for a missing step yields empty, not an error.
 	rc, err := st.ReadLogs("nope", "build", 0, 0)

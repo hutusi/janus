@@ -3,48 +3,57 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  {{if .Refresh}}<meta http-equiv="refresh" content="2">{{end}}
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <title>Janus — run {{shortID .Run.ID}}</title>
-  {{template "style"}}
+  {{if .Refresh}}<noscript><meta http-equiv="refresh" content="2"></noscript>{{end}}
+  <title>{{.Run.Status}} — run {{shortID .Run.ID}} — Janus</title>
+  {{template "assets"}}
 </head>
 <body>
   <header>
     <h1><a href="/">{{template "logo" "currentColor"}} Janus</a> / run <code>{{shortID .Run.ID}}</code></h1>
-    <span class="status status-{{.Run.Status}}">{{.Run.Status}}</span>
     <span class="muted">{{.Version}}</span>
+    {{template "offline"}}
   </header>
 
-  <main>
+  <main data-now="{{millis now}}"{{if .Refresh}} data-refresh="2"{{end}}>
+    <h2><span class="status status-{{.Run.Status}}">{{.Run.Status}}</span> {{trunc 200 (headline .Run.Event.Title .Run.WorkflowName (shortID .Run.ID))}}</h2>
     <p class="muted">
-      workflow <strong>{{trunc 200 .Run.WorkflowName}}</strong> ·
+      {{with repoName .Run.Event.RepoURL}}<strong>{{trunc 200 .}}</strong> ·{{end}}
+      {{with .Run.WorkflowName}}{{trunc 200 .}} ·{{end}}
       {{.Run.Event.Kind}} on {{trunc 200 .Run.Event.Target}}{{if .Run.Event.SHA}} <code>{{shortID .Run.Event.SHA}}</code>{{end}} ·
-      created {{reltime .Run.CreatedAt}} ·
+      created {{template "time" .Run.CreatedAt}} ·
       duration {{template "dur" .Run}}
-      {{if .Refresh}}· <em>auto-refreshing…</em>{{end}}
     </p>
-    {{if .Run.Reason}}<p class="muted">reason: {{trunc 1000 .Run.Reason}}</p>{{end}}
+    {{with reason .Run.Reason}}<p class="reason">{{.}}</p>{{end}}
 
-    <div class="jobs">
-      {{range .Run.Jobs}}
-      <div class="job">
-        <span class="status status-{{.Status}}">{{.Status}}</span> <strong>{{trunc 200 .Name}}</strong>
+    {{range .Jobs}}
+    <section class="job">
+      <h3><span class="status status-{{.Status}}">{{.Status}}</span> {{trunc 200 .Name}}
         <span class="muted">{{template "dur" .}}</span>
-        {{if .Needs}}<span class="muted">needs {{needs .Needs}}</span>{{end}}
-        <div class="steps">
-          {{range .Steps}}
-          <div><span class="status status-{{.Status}}">{{.Status}}</span>
-            <code>{{trunc 1000 .Command}}</code> {{if ne .ExitCode 0}}<span class="muted">exit {{.ExitCode}}</span>{{end}}
-            <span class="muted">{{template "dur" .}}</span></div>
-          {{end}}
-        </div>
-      </div>
+        {{if .Needs}}<span class="muted">needs {{needs .Needs}}</span>{{end}}</h3>
+      {{range .Steps}}
+      {{if .HasLog}}
+      <details class="step" id="{{.ID}}"{{if .Open}} open{{end}}>
+        <summary class="head">{{template "stephead" .}}</summary>
+        {{with .Script}}<pre class="script">{{.}}</pre>{{end}}
+        {{if .Log.Text}}<pre class="log" tabindex="0">{{.Log.Text}}</pre>{{end}}
+        <p class="lognote muted">
+          {{- if .Log.Omitted}}Output not shown: page size limit reached.
+          {{- else if .Log.Truncated}}Only the end is shown: earlier output truncated.
+          {{- else if not .Log.Text}}No output{{if not .Status.Terminal}} yet{{end}}.{{end}}
+          <a href="/runs/{{$.Run.ID}}/logs?job={{.Job}}&amp;step={{.Index}}">Full log</a></p>
+      </details>
+      {{else}}
+      <div class="step head">{{template "stephead" .}}</div>
       {{end}}
-    </div>
-
-    <h2>Logs</h2>
-    <pre>{{.Logs}}</pre>
+      {{end}}
+    </section>
+    {{end}}
+    {{if .Jobs}}<p><a href="/runs/{{.Run.ID}}/logs">Full logs of all steps</a></p>{{end}}
   </main>
-  {{template "elapsedscript"}}
 </body>
 </html>{{end}}
+
+{{define "stephead"}}<span class="status status-{{.Status}}">{{.Status}}</span>
+          <code>{{.Head}}</code>
+          {{if ne .ExitCode 0}}<span class="exit">exit {{.ExitCode}}</span>{{end}}
+          <span class="muted dur">{{template "dur" .}}</span>{{end}}

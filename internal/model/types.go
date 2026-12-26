@@ -329,9 +329,42 @@ type RunSummary struct {
 	WorkflowName string    `json:"workflow_name"`
 	Event        Event     `json:"event"`
 	Status       Status    `json:"status"`
+	Reason       string    `json:"reason,omitempty"` // Run.Outcome, bounded
 	CreatedAt    time.Time `json:"created_at"`
 	StartedAt    time.Time `json:"started_at,omitzero"`
 	FinishedAt   time.Time `json:"finished_at,omitzero"`
+}
+
+// MarshalJSON redacts credentials from Reason, exactly as Run.MarshalJSON does
+// and for the same records.
+func (s RunSummary) MarshalJSON() ([]byte, error) {
+	type alias RunSummary // no MarshalJSON of its own → no recursion, same fields/tags
+	a := alias(s)
+	a.Reason = RedactURL(s.Reason)
+	return json.Marshal(a)
+}
+
+// maxSummaryReason bounds RunSummary.Reason: a listing holds one per run, and a
+// run may have many failed jobs to name.
+const maxSummaryReason = 1 << 10
+
+// Outcome says in one line why the run ended as it did. Usually that is Reason;
+// a run that failed because its jobs did carries none, so it names those jobs.
+// Empty for a run that succeeded or is still going.
+func (r *Run) Outcome() string {
+	if r.Reason != "" || r.Status != StatusFailed {
+		return r.Reason
+	}
+	var failed []string
+	for _, jr := range r.Jobs {
+		if jr.Status == StatusFailed {
+			failed = append(failed, jr.Name)
+		}
+	}
+	if len(failed) == 0 {
+		return ""
+	}
+	return "failed jobs: " + strings.Join(failed, ", ")
 }
 
 // Summary projects a Run to a RunSummary (used by the in-memory store).
@@ -341,6 +374,7 @@ func (r *Run) Summary() *RunSummary {
 		WorkflowName: r.WorkflowName,
 		Event:        r.Event,
 		Status:       r.Status,
+		Reason:       Truncate(RedactURL(r.Outcome()), maxSummaryReason),
 		CreatedAt:    r.CreatedAt,
 		StartedAt:    r.StartedAt,
 		FinishedAt:   r.FinishedAt,

@@ -88,10 +88,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/runs/{id}", s.requireAuth(s.handleGetRun))
 	s.mux.HandleFunc("GET /api/runs/{id}/logs", s.requireAuth(s.handleLogs))
 
-	// Read-only HTML dashboard (unauthenticated; put a proxy in front if needed).
+	// Read-only HTML dashboard. Unauthenticated by design, full logs included and
+	// even with an API token set: a browser can't send the token, and logging people
+	// in is the reverse proxy's job (docs/deployment.md, "Protect the dashboard").
 	s.mux.HandleFunc("GET /{$}", s.handleIndex)
 	s.mux.HandleFunc("GET /runs/{id}", s.handleRunPage)
+	s.mux.HandleFunc("GET /runs/{id}/logs", s.handleRunLogs)
 	s.mux.HandleFunc("GET /favicon.svg", s.handleFavicon)
+	s.mux.HandleFunc("GET /static/", s.handleStatic)
 }
 
 // bearerOK reports whether the request carries the configured API token.
@@ -133,7 +137,7 @@ func (s *Server) requireToken(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // Handler returns the HTTP handler for the server.
-func (s *Server) Handler() http.Handler { return s.mux }
+func (s *Server) Handler() http.Handler { return securityHeaders(s.mux) }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
